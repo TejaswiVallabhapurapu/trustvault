@@ -1,0 +1,510 @@
+/* ============================================================================
+   TrustVault — Dark Emerald Authentication Pages (/login, /register)
+   Accents reuse exact AnimatedAuthButton colors (#34D399, #10B981, #6EE7B7, #A7F3D0).
+   Preserves existing AnimatedAuthButton component untouched inside form body.
+   ============================================================================ */
+
+.tv-dossier-page {
+  position: relative;
+  min-height: 100vh;
+  background-color: #06070a;
+  background-image:
+    radial-gradient(ellipse 68% 52% at 50% 0%, rgba(16, 185, 129, 0.08), transparent 62%),
+    radial-gradient(ellipse 56% 48% at 14% 88%, rgba(30, 58, 138, 0.12), transparent 65%),
+    radial-gradient(ellipse 50% 44% at 86% 82%, rgba(52, 211, 153, 0.05), transparent 62%),
+    linear-gradient(180deg, #090b0f 0%, #050608 55%, #07090e 100%);
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Minimal Top Bar for Returning to Landing */
+.tv-dossier-topbar {
+  width: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 1.35rem 1.5rem 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.tv-dossier-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-family: var(--font-display);
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: #e2e8f0;
+  text-decoration: none;
+  transition: color 160ms ease;
+}
+
+.tv-dossier-back-link:hover {
+  color: #34d399;
+}
+
+.tv-dossier-back-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid rgba(52, 211, 153, 0.36);
+  background: rgba(16, 19, 25, 0.92);
+  color: #34d399;
+}
+
+.tv-dossier-switch-link {
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: #94a3b8;
+  text-decoration: none;
+  transition: color 160ms ease;
+}
+
+.tv-dossier-switch-link:hover {
+  color: #34d399;
+}
+
+/* Centered Card Stage */
+.tv-dossier-stage {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.75rem 1.25rem 2.75rem;
+}
+
+/* Compact Dark Authentication Card with Button-Matched Emerald Outline */
+.tv-dossier-card {
+  position: relative;
+  width: 100%;
+  max-width: 416px;
+  border-radius: 14px;
+  border: 1px solid rgba(52, 211, 153, 0.36);
+  background: linear-gradient(180deg, #111319 0%, #0b0c10 56%, #090b0f 100%);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.78),
+    0 0 0 1px rgba(255, 255, 255, 0.03) inset,
+    0 0 34px -14px rgba(16, 185, 129, 0.24);
+  padding: 2rem 1.85rem 1.65rem;
+  overflow: hidden;
+}
+
+.tv-dossier-card--register {
+  max-width: 432px;
+  padding: 1.75rem 1.85rem 1.55rem;
+}
+
+/* Top Decorative Accent Line Matching Button Emerald Glow */
+.tv-dossier-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(16, 185, 129, 0.65) 18%,
+    #6ee7b7 50%,
+    rgba(16, 185, 129, 0.65) 82%,
+    transparent 100%
+  );
+}
+
+/* Subtle Inner Top Emerald Wash */
+.tv-dossier-card::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 70%;
+  height: 76px;
+  background: radial-gradient(
+    ellipse at 50% 0%,
+    rgba(16, 185, 129, 0.12) 0%,
+    transparent 75%
+  );
+  pointer-events: none;
+}
+
+/* Header with Dossier / Document Icon */
+.tv-dossier-header {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.tv-dossier-emblem {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  border: 1px solid rgba(52, 211, 153, 0.36);
+  background: linear-gradient(145deg, rgba(16, 185, 129, 0.14) 0%, rgba(16, 19, 25, 0.95) 100%);
+  color: #34d399;
+  box-shadow:
+    inset 0 1px 0 rgba(167, 243, 208, 0.2),
+    0 8px 20px rgba(0, 0, 0, 0.45);
+}
+
+.tv-dossier-eyebrow {
+  margin-top: 0.85rem;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: #34d399;
+}
+
+.tv-dossier-title {
+  margin-top: 0.35rem;
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #f8fafc;
+}
+
+.tv-dossier-subtitle {
+  margin-top: 0.35rem;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: #94a3b8;
+  max-width: 32ch;
+}
+
+/* Form Fields & Blue-Bordered Inputs with Emerald Focus */
+.tv-dossier-form {
+  position: relative;
+  z-index: 1;
+  margin-top: 1.45rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+}
+
+.tv-dossier-form--compact {
+  margin-top: 1.25rem;
+  gap: 0.8rem;
+}
+
+.tv-dossier-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.tv-dossier-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.tv-dossier-label {
+  font-size: 0.78rem;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: #cbd5e1;
+}
+
+.tv-dossier-forgot {
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: #34d399;
+  cursor: pointer;
+  transition: color 150ms ease;
+}
+
+.tv-dossier-forgot:hover {
+  color: #6ee7b7;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.tv-dossier-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.tv-dossier-input-icon {
+  position: absolute;
+  left: 0.8rem;
+  color: #5b7294;
+  pointer-events: none;
+  transition: color 160ms ease;
+}
+
+.tv-dossier-input {
+  width: 100%;
+  height: 41px;
+  border-radius: 8px;
+  border: 1px solid #1f304d;
+  background-color: #090c14;
+  padding: 0 0.85rem 0 2.45rem;
+  font-size: 0.875rem;
+  color: #f8fafc;
+  transition:
+    border-color 160ms ease,
+    box-shadow 160ms ease,
+    background-color 160ms ease;
+}
+
+.tv-dossier-input--with-toggle {
+  padding-right: 2.55rem;
+}
+
+.tv-dossier-input::placeholder {
+  color: #5a677d;
+}
+
+.tv-dossier-input:hover:not(:disabled) {
+  border-color: #2b4269;
+}
+
+.tv-dossier-input:focus {
+  outline: none;
+  border-color: #34d399;
+  background-color: #0b0e17;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+}
+
+.tv-dossier-input-wrap:focus-within .tv-dossier-input-icon {
+  color: #34d399;
+}
+
+.tv-dossier-pw-toggle {
+  position: absolute;
+  right: 0.55rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+  transition: color 150ms ease, background-color 150ms ease;
+}
+
+.tv-dossier-pw-toggle:hover {
+  color: #34d399;
+  background-color: rgba(16, 185, 129, 0.1);
+}
+
+/* Inline Info Note for Forgot Password */
+.tv-dossier-info-note {
+  border-radius: 8px;
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  background: rgba(16, 185, 129, 0.08);
+  padding: 0.65rem 0.8rem;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  color: #d1fae5;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+.tv-dossier-info-close {
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #6ee7b7;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* Submit Button Wrapper (centers existing untouched AnimatedAuthButton cleanly) */
+.tv-dossier-submit-wrap {
+  margin-top: 0.4rem;
+  display: flex;
+  justify-content: center;
+}
+
+/* Social Auth Divider & Three Equal-Sized Buttons Matching AnimatedAuthButton */
+.tv-social-section {
+  position: relative;
+  z-index: 1;
+  margin-top: 1.25rem;
+}
+
+.tv-social-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.tv-social-divider-line {
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    rgba(52, 211, 153, 0.08),
+    rgba(52, 211, 153, 0.34),
+    rgba(52, 211, 153, 0.08)
+  );
+}
+
+.tv-social-divider-text {
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.tv-social-grid {
+  margin-top: 0.9rem;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+
+.tv-social-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  height: 38px;
+  padding: 0 0.6rem;
+  border-radius: 9999px;
+  border: 1px solid rgba(52, 211, 153, 0.36);
+  background: linear-gradient(
+    180deg,
+    #2d323c 0%,
+    #1a1e26 16%,
+    #101319 54%,
+    #090b0f 84%,
+    #171b22 100%
+  );
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.22),
+    inset 0 -2px 5px rgba(0, 0, 0, 0.9),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.72),
+    0 8px 16px -4px rgba(0, 0, 0, 0.65),
+    0 0 16px -6px rgba(16, 185, 129, 0.28);
+  color: #f1f5f9;
+  font-family: var(--font-display);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  cursor: pointer;
+  overflow: hidden;
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    color 180ms ease;
+}
+
+.tv-social-btn::before {
+  content: "";
+  position: absolute;
+  inset: 1px 1px auto 1px;
+  height: 44%;
+  border-radius: 9999px 9999px 60% 60%;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.13) 0%,
+    rgba(255, 255, 255, 0.02) 65%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+.tv-social-btn:hover {
+  transform: translateY(-1px);
+  border-color: rgba(52, 211, 153, 0.54);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.26),
+    inset 0 -2px 5px rgba(0, 0, 0, 0.9),
+    0 10px 20px -4px rgba(0, 0, 0, 0.72),
+    0 0 22px -5px rgba(16, 185, 129, 0.4);
+  color: #ffffff;
+}
+
+.tv-social-btn:active {
+  transform: translateY(1px);
+}
+
+.tv-social-btn:focus-visible {
+  outline: 2px solid #34d399;
+  outline-offset: 2px;
+}
+
+.tv-social-icon {
+  position: relative;
+  z-index: 1;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: #34d399;
+}
+
+.tv-social-btn-label {
+  position: relative;
+  z-index: 1;
+}
+
+.tv-social-hint {
+  margin-top: 0.65rem;
+  text-align: center;
+  font-size: 0.7rem;
+  color: #64748b;
+}
+
+/* Clean Compact Footer Link */
+.tv-dossier-footer {
+  position: relative;
+  z-index: 1;
+  margin-top: 1.1rem;
+  text-align: center;
+  font-size: 0.825rem;
+  color: #94a3b8;
+}
+
+.tv-dossier-footer-link {
+  font-weight: 600;
+  color: #34d399;
+  text-decoration: none;
+  transition: color 150ms ease;
+}
+
+.tv-dossier-footer-link:hover {
+  color: #6ee7b7;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (max-width: 480px) {
+  .tv-dossier-card,
+  .tv-dossier-card--register {
+    padding: 1.65rem 1.35rem 1.45rem;
+  }
+}

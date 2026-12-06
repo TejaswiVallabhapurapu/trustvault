@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+build/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# SQLite database files
+backend/prisma/*.db
+backend/prisma/*.db-journal
+backend/prisma/*.db-wal
+backend/prisma/*.db-shm
+*.db
+*.db-journal
+
+# Private uploaded documents (keep directory structure only)
+backend/storage/*
+!backend/storage/.gitkeep
+
+# Logs and test artifacts
+*.log
+coverage/
+.DS_Store

@@ -1,0 +1,482 @@
+/* ============================================================================
+   TrustVault — Full-Screen Portal Experience
+   Uses exact ThreeUI PortalFieldCollection edge-to-edge behind minimal content
+   ============================================================================ */
+
+.tv-portal-page {
+  position: relative;
+  min-height: 100vh;
+  background-color: #020306;
+  color: #f8fafc;
+  overflow-x: hidden;
+}
+
+/* ── Full-Viewport Fixed Portal Background (Edge-to-Edge, Pointer-Reactive) ── */
+.tv-portal-bg {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 0;
+  background-color: #020306;
+}
+
+.tv-portal-bg .shader-frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: #020306;
+}
+
+.tv-portal-bg .shader-frame > iframe,
+.tv-portal-bg .shader-frame .threeui-background {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+/* Subtle non-blocking readability scrim (leaves portal vibrant & interactive) */
+.tv-portal-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      ellipse 72% 58% at 50% 48%,
+      rgba(2, 4, 10, 0.34) 0%,
+      rgba(2, 4, 10, 0.1) 52%,
+      rgba(2, 4, 10, 0.56) 100%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(2, 4, 10, 0.58) 0%,
+      rgba(2, 4, 10, 0.06) 18%,
+      rgba(2, 4, 10, 0.08) 76%,
+      rgba(2, 4, 10, 0.72) 100%
+    );
+}
+
+/* ── Foreground Content Layer (pointer-events: none by default so portal tracks pointer!) ── */
+.tv-portal-shell {
+  position: relative;
+  z-index: 2;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+/* ── Minimal Transparent / Subtly Dark Top Navigation ── */
+.tv-portal-header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  height: 76px;
+  background: linear-gradient(
+    180deg,
+    rgba(2, 4, 10, 0.72) 0%,
+    rgba(2, 4, 10, 0.24) 75%,
+    rgba(2, 4, 10, 0) 100%
+  );
+  pointer-events: none;
+}
+
+.tv-portal-header-inner {
+  max-width: 1440px;
+  height: 100%;
+  margin: 0 auto;
+  padding: 0 clamp(1.25rem, 3.2vw, 3rem);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.tv-portal-brand {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.7rem;
+  text-decoration: none;
+  color: #f8fafc;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: opacity 160ms ease;
+}
+
+.tv-portal-brand:hover {
+  opacity: 0.9;
+}
+
+.tv-portal-brand-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: rgba(10, 14, 24, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #34d399;
+  box-shadow: 0 0 22px rgba(59, 130, 246, 0.18);
+}
+
+.tv-portal-brand-name {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: #f8fafc;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.65);
+}
+
+.tv-portal-nav-actions {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.tv-portal-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 90px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 6px;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+.tv-portal-nav-btn:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
+}
+
+.tv-portal-nav-btn--signin {
+  border: 1px solid rgba(203, 213, 225, 0.22);
+  background-color: rgba(15, 23, 42, 0.45);
+  color: #e2e8f0;
+}
+
+.tv-portal-nav-btn--signin:hover {
+  border-color: rgba(226, 232, 240, 0.42);
+  background-color: rgba(30, 41, 59, 0.72);
+  color: #ffffff;
+}
+
+.tv-portal-nav-btn--signup {
+  border: 1px solid rgba(248, 250, 252, 0.9);
+  background-color: #f8fafc;
+  color: #0f172a;
+}
+
+.tv-portal-nav-btn--signup:hover {
+  border-color: #e2e8f0;
+  background-color: #e2e8f0;
+  color: #020617;
+}
+
+@media (max-width: 640px) {
+  .tv-portal-header {
+    height: 68px;
+  }
+
+  .tv-portal-nav-actions {
+    gap: 0.45rem;
+  }
+
+  .tv-portal-nav-btn {
+    min-width: 82px;
+    height: 34px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+}
+
+/* ── Main Hero Section (Centered, Minimal, Airy over Portal) ── */
+.tv-portal-hero {
+  min-height: calc(100vh - 76px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: clamp(2.5rem, 6vh, 4.5rem) clamp(1.25rem, 4vw, 2.5rem) clamp(4rem, 9vh, 6rem);
+}
+
+.tv-portal-hero-inner {
+  max-width: 780px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  animation: tvPortalFadeUp 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tv-portal-kicker {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: #93c5fd;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.8);
+}
+
+.tv-portal-heading {
+  margin-top: 1.25rem;
+  font-family: var(--font-display);
+  font-size: clamp(2.5rem, 5.4vw, 4.5rem);
+  font-weight: 800;
+  line-height: 1.04;
+  letter-spacing: -0.03em;
+  text-transform: uppercase;
+  color: #f8fafc;
+  text-wrap: balance;
+  text-shadow:
+    0 4px 28px rgba(0, 0, 0, 0.78),
+    0 0 42px rgba(96, 165, 250, 0.22);
+}
+
+.tv-portal-description {
+  margin-top: 1.5rem;
+  max-width: 560px;
+  font-size: clamp(1rem, 1.35vw, 1.15rem);
+  line-height: 1.65;
+  color: #cbd5e1;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.85);
+}
+
+.tv-portal-cta-row {
+  pointer-events: auto;
+  margin-top: 2.35rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+}
+
+/* Futuristic Secondary Pill Button ("LEARN MORE") matching compact AuthButton proportions */
+.tv-portal-secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  min-width: 154px;
+  height: 50px;
+  padding: 0 1.45rem;
+  border-radius: 9999px;
+  border: 1px solid rgba(203, 213, 225, 0.3);
+  background: rgba(8, 12, 22, 0.62);
+  color: #e2e8f0;
+  font-family: var(--font-display);
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 10px 28px rgba(0, 0, 0, 0.45);
+  transition:
+    border-color 180ms ease,
+    background-color 180ms ease,
+    color 180ms ease,
+    transform 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.tv-portal-secondary-btn:hover {
+  border-color: rgba(147, 197, 253, 0.65);
+  background: rgba(15, 23, 42, 0.8);
+  color: #ffffff;
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 12px 32px rgba(59, 130, 246, 0.22);
+}
+
+.tv-portal-secondary-btn:active {
+  transform: translateY(0);
+}
+
+.tv-portal-secondary-btn:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 3px;
+}
+
+@media (max-width: 640px) {
+  .tv-portal-secondary-btn {
+    min-width: 136px;
+    height: 44px;
+    font-size: 0.7rem;
+  }
+}
+
+/* ── Minimal Security Statement Section Below Hero (Layered over Portal) ── */
+.tv-portal-trust-section {
+  padding: clamp(3.5rem, 8vh, 6rem) clamp(1.25rem, 4vw, 2.5rem) clamp(4rem, 9vh, 6.5rem);
+}
+
+.tv-portal-trust-inner {
+  max-width: 960px;
+  margin: 0 auto;
+  text-align: center;
+}
+
+.tv-portal-trust-divider {
+  width: 64px;
+  height: 1px;
+  margin: 0 auto 2rem;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(147, 197, 253, 0.65),
+    transparent
+  );
+}
+
+.tv-portal-trust-heading {
+  font-family: var(--font-display);
+  font-size: clamp(1.65rem, 3vw, 2.5rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  text-transform: uppercase;
+  color: #f8fafc;
+  text-wrap: balance;
+  text-shadow: 0 4px 24px rgba(0, 0, 0, 0.8);
+}
+
+.tv-portal-trust-copy {
+  margin: 1.15rem auto 0;
+  max-width: 620px;
+  font-size: clamp(0.95rem, 1.15vw, 1.05rem);
+  line-height: 1.65;
+  color: #cbd5e1;
+  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.85);
+}
+
+/* Hairline 3-column summary (no heavy card boxes, letting portal glow behind) */
+.tv-portal-pillars {
+  margin-top: 3.25rem;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 2rem;
+  text-align: left;
+  border-top: 1px solid rgba(203, 213, 225, 0.16);
+  padding-top: 2.25rem;
+}
+
+@media (min-width: 768px) {
+  .tv-portal-pillars {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2.5rem;
+  }
+}
+
+.tv-portal-pillar-index {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.16em;
+  color: #93c5fd;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
+}
+
+.tv-portal-pillar-title {
+  margin-top: 0.55rem;
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 600;
+  color: #f8fafc;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.85);
+}
+
+.tv-portal-pillar-text {
+  margin-top: 0.45rem;
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: #cbd5e1;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.9);
+}
+
+/* ── Minimal Transparent Footer ── */
+.tv-portal-footer {
+  margin-top: auto;
+  border-top: 1px solid rgba(203, 213, 225, 0.12);
+  background: linear-gradient(180deg, rgba(2, 4, 10, 0.18) 0%, rgba(2, 4, 10, 0.72) 100%);
+}
+
+.tv-portal-footer-inner {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 1.5rem clamp(1.25rem, 3.2vw, 3rem);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.9rem;
+  font-size: 0.8rem;
+  color: #94a3b8;
+}
+
+@media (min-width: 640px) {
+  .tv-portal-footer-inner {
+    flex-direction: row;
+  }
+}
+
+.tv-portal-footer-links {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+}
+
+.tv-portal-footer-link {
+  color: #cbd5e1;
+  text-decoration: none;
+  transition: color 150ms ease;
+}
+
+.tv-portal-footer-link:hover {
+  color: #ffffff;
+}
+
+@keyframes tvPortalFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tv-portal-hero-inner {
+    animation: none;
+  }
+
+  .tv-portal-secondary-btn:hover {
+    transform: none;
+  }
+}

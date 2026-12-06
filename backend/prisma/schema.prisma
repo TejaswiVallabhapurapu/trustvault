@@ -1,0 +1,116 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions            Session[]
+  documents           Document[]           @relation("DocumentOwner")
+  grantedPermissions  DocumentPermission[] @relation("PermissionOwner")
+  receivedPermissions DocumentPermission[] @relation("PermissionRecipient")
+
+  @@index([email])
+}
+
+model Session {
+  id        String    @id @default(uuid())
+  userId    String
+  tokenHash String    @unique
+  csrfToken String
+  userAgent String?
+  ipAddress String?
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tokenHash])
+  @@index([expiresAt])
+}
+
+model Document {
+  id             String   @id @default(uuid())
+  ownerId        String
+  originalName   String
+  storageName    String   @unique
+  mimeType       String
+  extension      String
+  sizeBytes      Int
+  sha256Checksum String
+  description    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  owner       User                 @relation("DocumentOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  permissions DocumentPermission[]
+
+  @@index([ownerId])
+  @@index([createdAt])
+}
+
+model DocumentPermission {
+  id          String    @id @default(uuid())
+  documentId  String
+  ownerId     String
+  recipientId String
+  permission  String    // Enforced in application & validation as "VIEW" | "DOWNLOAD"
+  grantedAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  revokedAt   DateTime?
+
+  document  Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  owner     User     @relation("PermissionOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  recipient User     @relation("PermissionRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, recipientId])
+  @@index([documentId, recipientId, revokedAt])
+  @@index([recipientId, revokedAt])
+  @@index([ownerId, revokedAt])
+}
+
+model AuditLog {
+  id             String   @id @default(uuid())
+  sequence       Int      @unique
+  idempotencyKey String?  @unique
+  actorId        String?
+  eventType      String
+  documentId     String?
+  recipientId    String?
+  metadata       String   // Canonical JSON string
+  previousHash   String
+  currentHash    String
+  createdAt      DateTime @default(now())
+
+  @@index([actorId])
+  @@index([documentId])
+  @@index([recipientId])
+  @@index([eventType])
+  @@index([createdAt])
+  @@index([sequence])
+}
+
+model IdempotencyRecord {
+  id           String   @id @default(uuid())
+  key          String   @unique
+  actorId      String
+  operation    String
+  statusCode   Int
+  responseBody String
+  createdAt    DateTime @default(now())
+
+  @@index([actorId, operation])
+  @@index([createdAt])
+}

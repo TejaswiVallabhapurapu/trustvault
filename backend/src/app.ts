@@ -1,0 +1,90 @@
+import cookieParser from 'cookie-parser';
+import cors from 'cors';
+import express from 'express';
+import { env } from './config/env.js';
+import { errorHandler } from './middleware/error.middleware.js';
+import { apiRateLimiter } from './middleware/rateLimit.middleware.js';
+import { securityHeaders } from './middleware/securityHeaders.middleware.js';
+import { auditRouter } from './routes/audit.routes.js';
+import { authRouter } from './routes/auth.routes.js';
+import { documentRouter } from './routes/document.routes.js';
+import { permissionRouter } from './routes/permission.routes.js';
+
+export function createApiApp(): express.Express {
+  const app = express();
+
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+
+  app.use(securityHeaders);
+
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        // Allow same-origin requests without Origin header (e.g., server-side tests, curl)
+        if (!origin) {
+          callback(null, true);
+          return;
+        }
+        if (env.corsOrigins.includes(origin)) {
+          callback(null, true);
+          return;
+        }
+        // Also allow AI Studio dev/preview hosts matching APP_URL if configured
+        const appUrl = process.env.APP_URL;
+        if (appUrl) {
+          try {
+            if (new URL(appUrl).origin === origin) {
+              callback(null, true);
+              return;
+            }
+          } catch {
+            // ignore invalid APP_URL
+          }
+        }
+        callback(null, false);
+      },
+      credentials: true,
+      methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'X-CSRF-Token', 'X-Requested-With', 'Idempotency-Key'],
+    })
+  );
+
+  // Reject any URL containing raw or percent-encoded path traversal segments on /api/*
+  app.use('/api', (req, res, next) => {
+    const rawUrl = req.originalUrl || req.url || '';
+    if (/(?:\.\.|%2e%2e|%252e|%5c|%00)/i.test(rawUrl)) {
+      res.status(400).json({
+        error: 'Path traversal attempt rejected.',
+        code: 'PATH_TRAVERSAL_REJECTED',
+      });
+      return;
+    }
+    next();
+  });
+
+  app.use(cookieParser());
+  app.use(express.json({ limit: '1mb' }));
+  app.use('/api', apiRateLimiter);
+
+  app.get('/api/health', (_req, res) => {
+    res.status(200).json({ status: 'ok' });
+  });
+
+  app.use('/api/auth', authRouter);
+  app.use('/api/documents', documentRouter);
+  app.use('/api/permissions', permissionRouter);
+  app.use('/api/audit-logs', auditRouter);
+
+  // 404 handler strictly for unknown /api/* routes (does not interfere with SPA fallback)
+  app.use('/api', (_req, res) => {
+    res.status(404).json({
+      error: 'API endpoint not found.',
+      code: 'ENDPOINT_NOT_FOUND',
+    });
+  });
+
+  app.use(errorHandler);
+
+  return app;
+}

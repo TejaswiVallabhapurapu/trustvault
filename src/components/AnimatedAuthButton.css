@@ -1,0 +1,695 @@
+/* TrustVault 3D Metallic Pill Auth Button with Glowing Green Liquid Glass Sphere */
+
+.tv-auth-pill-wrap {
+  position: relative;
+  display: flex;
+  width: 100%;
+  justify-content: center;
+  padding-top: 0.35rem;
+}
+
+.tv-auth-pill {
+  --orb-size: 46px;
+  --pill-height: 62px;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: var(--pill-height);
+  padding: 6px 8px 6px 26px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background:
+    linear-gradient(
+      180deg,
+      #2d323c 0%,
+      #1a1e26 16%,
+      #101319 54%,
+      #090b0f 84%,
+      #171b22 100%
+    );
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.24),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.92),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.72),
+    0 14px 28px -4px rgba(0, 0, 0, 0.72),
+    0 6px 12px -2px rgba(0, 0, 0, 0.55),
+    0 0 26px -6px rgba(16, 185, 129, 0.22);
+  color: #f1f5f9;
+  cursor: pointer;
+  overflow: hidden;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms ease;
+}
+
+/* Subtle metallic brushed sheen overlay */
+.tv-auth-pill::before {
+  content: "";
+  position: absolute;
+  inset: 1px 1px auto 1px;
+  height: 44%;
+  border-radius: 9999px 9999px 60% 60%;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.03) 65%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+/* Specular sweep on hover */
+.tv-auth-pill::after {
+  content: "";
+  position: absolute;
+  top: -30%;
+  left: -45%;
+  width: 38%;
+  height: 160%;
+  background: linear-gradient(
+    105deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.08) 45%,
+    rgba(52, 211, 153, 0.14) 52%,
+    transparent 100%
+  );
+  transform: translate3d(-120%, 0, 0) skewX(-18deg);
+  transition: transform 650ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.tv-auth-pill:hover:not(:disabled) {
+  transform: translate3d(0, -2px, 0);
+  border-color: rgba(52, 211, 153, 0.38);
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.28),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.92),
+    inset 0 0 0 1px rgba(16, 185, 129, 0.22),
+    0 18px 34px -4px rgba(0, 0, 0, 0.78),
+    0 8px 16px -3px rgba(0, 0, 0, 0.6),
+    0 0 34px -4px rgba(16, 185, 129, 0.38);
+}
+
+.tv-auth-pill:hover:not(:disabled)::after {
+  transform: translate3d(420%, 0, 0) skewX(-18deg);
+}
+
+.tv-auth-pill:active:not(:disabled),
+.tv-auth-pill.is-pressed:not(:disabled) {
+  transform: translate3d(0, 2px, 0) scale(0.992);
+  border-color: rgba(52, 211, 153, 0.55);
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.85),
+    inset 0 -1px 2px rgba(255, 255, 255, 0.12),
+    0 5px 12px -2px rgba(0, 0, 0, 0.7),
+    0 0 28px -4px rgba(16, 185, 129, 0.45);
+}
+
+.tv-auth-pill:focus-visible {
+  outline: 2px solid #34d399;
+  outline-offset: 3px;
+}
+
+.tv-auth-pill:disabled {
+  cursor: not-allowed;
+  opacity: 0.76;
+}
+
+/* Left / Center Typography */
+.tv-auth-pill-label-area {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  padding-right: 12px;
+  min-width: 0;
+}
+
+.tv-auth-pill-label {
+  font-family: var(--font-display);
+  font-size: 0.92rem;
+  font-weight: 700;
+  letter-spacing: 0.26em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  background: linear-gradient(180deg, #ffffff 0%, #cbd5e1 68%, #94a3b8 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85));
+  transition: filter 220ms ease, letter-spacing 220ms ease;
+}
+
+.tv-auth-pill:hover:not(:disabled) .tv-auth-pill-label,
+.tv-auth-pill.is-interacting .tv-auth-pill-label,
+.tv-auth-pill.is-loading .tv-auth-pill-label {
+  filter: drop-shadow(0 0 10px rgba(52, 211, 153, 0.48)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.9));
+}
+
+/* Right Glass Sphere Assembly */
+.tv-auth-orb-socket {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--orb-size) + 8px);
+  height: calc(var(--orb-size) + 8px);
+  border-radius: 9999px;
+  background: radial-gradient(circle at 50% 50%, #050c0a 55%, #161b23 100%);
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.95),
+    0 1px 1px rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
+}
+
+/* Rotating dotted ring around the glass sphere */
+.tv-auth-dotted-ring {
+  position: absolute;
+  inset: -2px;
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
+  pointer-events: none;
+  animation: tvOrbRingSpin 12s linear infinite;
+  filter: drop-shadow(0 0 4px rgba(16, 185, 129, 0.75));
+}
+
+.tv-auth-pill:hover:not(:disabled) .tv-auth-dotted-ring,
+.tv-auth-pill.is-interacting .tv-auth-dotted-ring {
+  animation-duration: 5.5s;
+  filter: drop-shadow(0 0 7px rgba(52, 211, 153, 0.95));
+}
+
+.tv-auth-pill.is-loading .tv-auth-dotted-ring {
+  animation-duration: 2.2s;
+  filter: drop-shadow(0 0 9px rgba(110, 231, 183, 1));
+}
+
+/* The 3D Glass Sphere */
+.tv-auth-orb {
+  position: relative;
+  width: var(--orb-size);
+  height: var(--orb-size);
+  border-radius: 9999px;
+  overflow: hidden;
+  background:
+    radial-gradient(
+      circle at 36% 28%,
+      rgba(167, 243, 208, 0.25) 0%,
+      rgba(6, 78, 59, 0.78) 42%,
+      rgba(2, 22, 16, 0.98) 100%
+    );
+  box-shadow:
+    inset 0 2px 6px rgba(167, 243, 208, 0.35),
+    inset 0 -6px 12px rgba(4, 120, 87, 0.85),
+    0 0 16px rgba(16, 185, 129, 0.52);
+  transition: box-shadow 220ms ease, transform 220ms ease;
+}
+
+.tv-auth-pill:hover:not(:disabled) .tv-auth-orb,
+.tv-auth-pill.is-interacting .tv-auth-orb,
+.tv-auth-pill.is-loading .tv-auth-orb {
+  box-shadow:
+    inset 0 2px 8px rgba(209, 250, 229, 0.5),
+    inset 0 -6px 14px rgba(16, 185, 129, 0.95),
+    0 0 22px rgba(52, 211, 153, 0.78);
+}
+
+/* Glowing green liquid inside sphere */
+.tv-auth-liquid {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  overflow: hidden;
+}
+
+.tv-auth-liquid-wave {
+  position: absolute;
+  left: -55%;
+  width: 210%;
+  height: 210%;
+  border-radius: 42%;
+  pointer-events: none;
+}
+
+.tv-auth-liquid-wave--back {
+  top: 44%;
+  background: radial-gradient(
+    circle at 50% 30%,
+    rgba(52, 211, 153, 0.75) 0%,
+    rgba(5, 150, 105, 0.88) 55%,
+    rgba(6, 78, 59, 0.96) 100%
+  );
+  animation: tvLiquidRotate 6.2s linear infinite;
+  transition: top 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tv-auth-liquid-wave--front {
+  top: 50%;
+  border-radius: 38%;
+  background: radial-gradient(
+    circle at 50% 25%,
+    rgba(110, 231, 183, 0.88) 0%,
+    rgba(16, 185, 129, 0.95) 48%,
+    rgba(4, 120, 87, 0.98) 100%
+  );
+  box-shadow: 0 0 12px rgba(52, 211, 153, 0.85);
+  animation: tvLiquidRotateReverse 4.6s linear infinite;
+  transition: top 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tv-auth-pill:hover:not(:disabled) .tv-auth-liquid-wave--back,
+.tv-auth-pill.is-interacting .tv-auth-liquid-wave--back {
+  top: 34%;
+}
+
+.tv-auth-pill:hover:not(:disabled) .tv-auth-liquid-wave--front,
+.tv-auth-pill.is-interacting .tv-auth-liquid-wave--front {
+  top: 40%;
+}
+
+.tv-auth-pill.is-loading .tv-auth-liquid-wave--back {
+  top: 26%;
+  animation-duration: 3s;
+}
+
+.tv-auth-pill.is-loading .tv-auth-liquid-wave--front {
+  top: 32%;
+  animation-duration: 2.2s;
+}
+
+/* Rising bubbles inside green liquid */
+.tv-auth-bubble {
+  position: absolute;
+  bottom: -6px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle at 30% 30%,
+    rgba(236, 253, 245, 0.95) 0%,
+    rgba(110, 231, 183, 0.65) 55%,
+    rgba(16, 185, 129, 0.15) 100%
+  );
+  pointer-events: none;
+  animation: tvBubbleRise var(--dur, 2.8s) ease-in infinite;
+  animation-delay: var(--delay, 0s);
+}
+
+.tv-auth-bubble--1 { left: 22%; width: 4px; height: 4px; --dur: 2.5s; --delay: 0s; }
+.tv-auth-bubble--2 { left: 46%; width: 5px; height: 5px; --dur: 3.1s; --delay: 0.7s; }
+.tv-auth-bubble--3 { left: 68%; width: 3.5px; height: 3.5px; --dur: 2.3s; --delay: 1.3s; }
+.tv-auth-bubble--4 { left: 34%; width: 3px; height: 3px; --dur: 2.9s; --delay: 1.8s; }
+.tv-auth-bubble--5 { left: 58%; width: 4px; height: 4px; --dur: 2.6s; --delay: 0.4s; }
+.tv-auth-bubble--6 { left: 76%; width: 2.5px; height: 2.5px; --dur: 2.1s; --delay: 1.1s; }
+
+/* Subtle sparkles inside sphere */
+.tv-auth-sparkle {
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: #ecfdf5;
+  box-shadow: 0 0 6px 1px rgba(167, 243, 208, 0.95);
+  pointer-events: none;
+  animation: tvSparkleTwinkle var(--sdur, 2.2s) ease-in-out infinite;
+  animation-delay: var(--sdelay, 0s);
+}
+
+.tv-auth-sparkle--1 { top: 24%; left: 26%; --sdur: 2.2s; --sdelay: 0.2s; }
+.tv-auth-sparkle--2 { top: 34%; left: 70%; --sdur: 2.8s; --sdelay: 0.9s; }
+.tv-auth-sparkle--3 { top: 64%; left: 30%; --sdur: 2.4s; --sdelay: 1.4s; }
+.tv-auth-sparkle--4 { top: 56%; left: 66%; --sdur: 1.9s; --sdelay: 0.5s; }
+
+/* Glass spherical reflection & lower caustic rim */
+.tv-auth-orb-glass {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.tv-auth-orb-glass::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 7px;
+  width: 58%;
+  height: 32%;
+  border-radius: 9999px;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.58) 0%,
+    rgba(255, 255, 255, 0.08) 100%
+  );
+  transform: rotate(-16deg);
+}
+
+.tv-auth-orb-glass::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  box-shadow:
+    inset 0 0 0 1px rgba(167, 243, 208, 0.38),
+    inset 0 -4px 8px rgba(110, 231, 183, 0.34);
+}
+
+/* Biometric Fingerprint Reveal & Scan Line */
+.tv-auth-fingerprint-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.22;
+  transform: scale(0.88);
+  transition:
+    opacity 240ms ease,
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.tv-auth-pill:hover:not(:disabled) .tv-auth-fingerprint-layer,
+.tv-auth-pill:focus-visible .tv-auth-fingerprint-layer,
+.tv-auth-pill.is-interacting .tv-auth-fingerprint-layer,
+.tv-auth-pill.is-loading .tv-auth-fingerprint-layer {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.tv-auth-fingerprint-svg {
+  width: 26px;
+  height: 26px;
+  color: #ecfdf5;
+  filter: drop-shadow(0 0 5px rgba(52, 211, 153, 0.95));
+}
+
+.tv-auth-fp-path {
+  stroke-dasharray: 48;
+  stroke-dashoffset: 36;
+  transition: stroke-dashoffset 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tv-auth-pill:hover:not(:disabled) .tv-auth-fp-path,
+.tv-auth-pill:focus-visible .tv-auth-fp-path,
+.tv-auth-pill.is-interacting .tv-auth-fp-path,
+.tv-auth-pill.is-loading .tv-auth-fp-path {
+  stroke-dashoffset: 0;
+}
+
+.tv-auth-pill.is-loading .tv-auth-fingerprint-svg {
+  animation: tvFingerprintPulse 1.2s ease-in-out infinite;
+}
+
+/* Horizontal biometric laser scanner line */
+.tv-auth-scan-beam {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, transparent, #a7f3d0, #ffffff, #a7f3d0, transparent);
+  box-shadow: 0 0 8px rgba(167, 243, 208, 0.95);
+  opacity: 0;
+  transform: translate3d(0, -14px, 0);
+  pointer-events: none;
+}
+
+.tv-auth-pill:hover:not(:disabled) .tv-auth-scan-beam,
+.tv-auth-pill.is-interacting .tv-auth-scan-beam,
+.tv-auth-pill.is-loading .tv-auth-scan-beam {
+  opacity: 0.95;
+  animation: tvBiometricScan 1.5s ease-in-out infinite;
+}
+
+/* Keyframes */
+@keyframes tvOrbRingSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes tvLiquidRotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes tvLiquidRotateReverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes tvBubbleRise {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.6);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.85;
+  }
+  80% {
+    opacity: 0.6;
+  }
+  100% {
+    transform: translate3d(0, -34px, 0) scale(1.15);
+    opacity: 0;
+  }
+}
+
+@keyframes tvSparkleTwinkle {
+  0%, 100% {
+    transform: scale(0.4);
+    opacity: 0.15;
+  }
+  50% {
+    transform: scale(1.15);
+    opacity: 0.95;
+  }
+}
+
+@keyframes tvBiometricScan {
+  0%, 100% {
+    transform: translate3d(0, -13px, 0);
+  }
+  50% {
+    transform: translate3d(0, 13px, 0);
+  }
+}
+
+@keyframes tvFingerprintPulse {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+/* Compact Landing Navbar Variant (~154px x 50px) */
+.tv-auth-pill-wrap--compact {
+  width: auto;
+  padding-top: 0;
+}
+
+.tv-auth-pill--compact {
+  --orb-size: 34px;
+  --pill-height: 50px;
+  width: 154px;
+  min-height: var(--pill-height);
+  padding: 5px 6px 5px 16px;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.2),
+    inset 0 -2px 5px rgba(0, 0, 0, 0.9),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.72),
+    0 8px 18px -4px rgba(0, 0, 0, 0.65),
+    0 0 18px -6px rgba(16, 185, 129, 0.2);
+}
+
+.tv-auth-pill--compact:hover:not(:disabled) {
+  transform: translate3d(0, -1.5px, 0);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.24),
+    inset 0 -2px 5px rgba(0, 0, 0, 0.9),
+    0 12px 22px -4px rgba(0, 0, 0, 0.72),
+    0 0 24px -4px rgba(16, 185, 129, 0.34);
+}
+
+.tv-auth-pill--compact .tv-auth-pill-label-area {
+  padding-right: 6px;
+}
+
+.tv-auth-pill--compact .tv-auth-pill-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+
+.tv-auth-pill--compact .tv-auth-orb-socket {
+  width: calc(var(--orb-size) + 6px);
+  height: calc(var(--orb-size) + 6px);
+}
+
+.tv-auth-pill--compact .tv-auth-orb {
+  box-shadow:
+    inset 0 1.5px 4px rgba(167, 243, 208, 0.32),
+    inset 0 -4px 8px rgba(4, 120, 87, 0.8),
+    0 0 12px rgba(16, 185, 129, 0.42);
+}
+
+.tv-auth-pill--compact .tv-auth-fingerprint-svg {
+  width: 19px;
+  height: 19px;
+}
+
+.tv-auth-pill--compact .tv-auth-bubble--1 { width: 3px; height: 3px; }
+.tv-auth-pill--compact .tv-auth-bubble--2 { width: 3.5px; height: 3.5px; }
+.tv-auth-pill--compact .tv-auth-bubble--3 { width: 2.5px; height: 2.5px; }
+.tv-auth-pill--compact .tv-auth-bubble--4 { width: 2.5px; height: 2.5px; }
+.tv-auth-pill--compact .tv-auth-bubble--5 { width: 3px; height: 3px; }
+.tv-auth-pill--compact .tv-auth-bubble--6 { width: 2px; height: 2px; }
+
+.tv-auth-pill--compact .tv-auth-sparkle {
+  width: 3px;
+  height: 3px;
+}
+
+/* Emphasis differentiation: Sign Up (primary) vs Sign In (secondary) */
+.tv-auth-pill--primary {
+  border-color: rgba(52, 211, 153, 0.36);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.24),
+    inset 0 -2px 5px rgba(0, 0, 0, 0.9),
+    0 10px 22px -4px rgba(0, 0, 0, 0.7),
+    0 0 22px -5px rgba(16, 185, 129, 0.34);
+}
+
+.tv-auth-pill--secondary {
+  border-color: rgba(148, 163, 184, 0.2);
+  background:
+    linear-gradient(
+      180deg,
+      #232833 0%,
+      #141820 20%,
+      #0c0f15 62%,
+      #080a0f 100%
+    );
+}
+
+.tv-auth-pill--secondary .tv-auth-orb {
+  opacity: 0.86;
+  box-shadow:
+    inset 0 1.5px 4px rgba(167, 243, 208, 0.24),
+    inset 0 -4px 8px rgba(4, 120, 87, 0.68),
+    0 0 9px rgba(16, 185, 129, 0.28);
+}
+
+.tv-auth-pill--secondary:hover:not(:disabled) .tv-auth-orb {
+  opacity: 1;
+}
+
+/* Responsive sizing for smaller screens */
+@media (max-width: 640px) {
+  .tv-auth-pill--compact {
+    --orb-size: 28px;
+    --pill-height: 44px;
+    width: 126px;
+    padding: 4px 5px 4px 12px;
+  }
+
+  .tv-auth-pill--compact .tv-auth-pill-label {
+    font-size: 0.66rem;
+    letter-spacing: 0.12em;
+  }
+
+  .tv-auth-pill--compact .tv-auth-fingerprint-svg {
+    width: 16px;
+    height: 16px;
+  }
+}
+
+/* Proportionally smaller form submit variant (~176px x 46px) preserving full original styling */
+.tv-auth-pill--sm {
+  --orb-size: 32px;
+  --pill-height: 46px;
+  width: 176px;
+  min-height: var(--pill-height);
+  padding: 4px 6px 4px 16px;
+}
+
+.tv-auth-pill--sm .tv-auth-pill-label-area {
+  padding-right: 6px;
+}
+
+.tv-auth-pill--sm .tv-auth-pill-label {
+  font-size: 0.76rem;
+  letter-spacing: 0.18em;
+}
+
+.tv-auth-pill--sm .tv-auth-orb-socket {
+  width: calc(var(--orb-size) + 6px);
+  height: calc(var(--orb-size) + 6px);
+}
+
+.tv-auth-pill--sm .tv-auth-fingerprint-svg {
+  width: 18px;
+  height: 18px;
+}
+
+.tv-auth-pill--sm .tv-auth-bubble--1 { width: 3px; height: 3px; }
+.tv-auth-pill--sm .tv-auth-bubble--2 { width: 3.5px; height: 3.5px; }
+.tv-auth-pill--sm .tv-auth-bubble--3 { width: 2.5px; height: 2.5px; }
+.tv-auth-pill--sm .tv-auth-bubble--4 { width: 2.5px; height: 2.5px; }
+.tv-auth-pill--sm .tv-auth-bubble--5 { width: 3px; height: 3px; }
+.tv-auth-pill--sm .tv-auth-bubble--6 { width: 2px; height: 2px; }
+
+.tv-auth-pill--sm .tv-auth-sparkle {
+  width: 3px;
+  height: 3px;
+}
+
+@media (max-width: 480px) {
+  .tv-auth-pill:not(.tv-auth-pill--compact):not(.tv-auth-pill--sm) {
+    --orb-size: 40px;
+    --pill-height: 56px;
+    padding: 5px 7px 5px 20px;
+  }
+
+  .tv-auth-pill:not(.tv-auth-pill--compact):not(.tv-auth-pill--sm) .tv-auth-pill-label {
+    font-size: 0.84rem;
+    letter-spacing: 0.2em;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tv-auth-dotted-ring,
+  .tv-auth-liquid-wave--back,
+  .tv-auth-liquid-wave--front,
+  .tv-auth-bubble,
+  .tv-auth-sparkle,
+  .tv-auth-scan-beam,
+  .tv-auth-fingerprint-svg {
+    animation: none !important;
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "TrustVault — Secure Document Sharing System",
+  "description": "Local-first secure document sharing platform with server-enforced VIEW/DOWNLOAD permissions, immediate revocation, and SHA-256 hash-chained audit logs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
