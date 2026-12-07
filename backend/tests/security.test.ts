@@ -1,9 +1,12 @@
+import bcrypt from 'bcryptjs';
 import { execSync } from 'child_process';
+import express from 'express';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import zlib from 'zlib';
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'trustvault-test-'));
 const testDbPath = path.join(tempRoot, 'test.db');
@@ -25,13 +28,111 @@ execSync(
 );
 
 const { createApiApp } = await import('../src/app.js');
+const { env, isLoopbackHost, parseBcryptRounds, parseTrustProxy, resolveFrameAncestors } =
+  await import('../src/config/env.js');
 const { prisma, initDatabasePragmas, AUDIT_IMMUTABILITY_TRIGGER_STATEMENTS } = await import(
   '../src/config/prisma.js'
 );
 const { resolveSafeStoragePath } = await import('../src/config/storage.js');
+const {
+  API_CONTENT_SECURITY_POLICY,
+  buildSpaContentSecurityPolicy,
+  createSecurityHeaders,
+} = await import('../src/middleware/securityHeaders.middleware.js');
 const { verifyAuditChain } = await import('../src/services/audit.service.js');
+const { getDummyPasswordHash } = await import('../src/services/auth.service.js');
+const { buildContentDispositionHeader } = await import('../src/utils/fileValidation.js');
 
 const app = createApiApp();
+
+// Minimal spec-compliant in-memory ZIP builder for testing OOXML structural validation & ZIP-bomb limits
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildZipBuffer(
+  entries: Array<{ name: string; content: string | Buffer; compress?: boolean }>
+): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const rawBuf = Buffer.isBuffer(entry.content)
+      ? entry.content
+      : Buffer.from(entry.content, 'utf8');
+    const method = entry.compress ? 8 : 0;
+    const dataBuf = entry.compress ? zlib.deflateRawSync(rawBuf) : rawBuf;
+    const checksum = crc32(rawBuf);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0, 6);
+    localHeader.writeUInt16LE(method, 8);
+    localHeader.writeUInt16LE(0, 10);
+    localHeader.writeUInt16LE(0, 12);
+    localHeader.writeUInt32LE(checksum, 14);
+    localHeader.writeUInt32LE(dataBuf.length, 18);
+    localHeader.writeUInt32LE(rawBuf.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localParts.push(localHeader, nameBuf, dataBuf);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0, 8);
+    centralHeader.writeUInt16LE(method, 10);
+    centralHeader.writeUInt16LE(0, 12);
+    centralHeader.writeUInt16LE(0, 14);
+    centralHeader.writeUInt32LE(checksum, 16);
+    centralHeader.writeUInt32LE(dataBuf.length, 20);
+    centralHeader.writeUInt32LE(rawBuf.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    centralParts.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + dataBuf.length;
+  }
+
+  const centralDir = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralDir, eocd]);
+}
 
 interface TestActor {
   agent: ReturnType<typeof request.agent>;
@@ -247,21 +348,21 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
 
     const permissionId = shareRes.body.permission.id;
 
-    // Bob attempts to upgrade himself to DOWNLOAD
+    // Bob attempts to upgrade himself to DOWNLOAD (uniform 404 prevents resource existence leakage)
     await bob.agent
       .patch(`/api/permissions/${permissionId}`)
       .set('X-CSRF-Token', bob.csrfToken)
       .send({ permission: 'DOWNLOAD' })
-      .expect(403);
+      .expect(404);
 
-    // Bob attempts to re-share Alice's document with Charlie
+    // Bob attempts to re-share Alice's document with Charlie (uniform 404 prevents existence leakage)
     await bob.agent
       .post(`/api/documents/${docId}/share`)
       .set('X-CSRF-Token', bob.csrfToken)
       .send({ recipientEmail: charlie.user.email, permission: 'VIEW' })
-      .expect(403);
+      .expect(404);
 
-    // Verify Bob still cannot download
+    // Verify Bob still cannot download (403 retained for legitimate VIEW recipient)
     await bob.agent.get(`/api/documents/${docId}/download`).expect(403);
   });
 
@@ -285,11 +386,11 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
 
     const permissionId = shareRes.body.permission.id;
 
-    // Charlie (non-owner) attempts to revoke Bob's permission
+    // Charlie (non-owner) attempts to revoke Bob's permission (uniform 404)
     await charlie.agent
       .delete(`/api/permissions/${permissionId}`)
       .set('X-CSRF-Token', charlie.csrfToken)
-      .expect(403);
+      .expect(404);
 
     // Bob's access must remain intact
     await bob.agent.get(`/api/documents/${docId}/view`).expect(200);
@@ -317,12 +418,12 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
     await bob.agent
       .delete(`/api/documents/${docId}`)
       .set('X-CSRF-Token', bob.csrfToken)
-      .expect(403);
+      .expect(404);
 
     await charlie.agent
       .delete(`/api/documents/${docId}`)
       .set('X-CSRF-Token', charlie.csrfToken)
-      .expect(403);
+      .expect(404);
 
     // Document remains intact for Alice
     await alice.agent.get(`/api/documents/${docId}`).expect(200);
@@ -570,38 +671,38 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
       .set('X-CSRF-Token', bob.csrfToken)
       .set('Idempotency-Key', shareRetryKey)
       .send({ recipientEmail: charlie.user.email, permission: 'DOWNLOAD' })
-      .expect(403);
+      .expect(404);
 
     await bob.agent
       .post(`/api/documents/${docId}/share`)
       .set('X-CSRF-Token', bob.csrfToken)
       .set('Idempotency-Key', shareRetryKey)
       .send({ recipientEmail: charlie.user.email, permission: 'DOWNLOAD' })
-      .expect(403);
+      .expect(404);
 
     // 2) Unauthorized permission upgrade attempt
     await bob.agent
       .patch(`/api/permissions/${permissionId}`)
       .set('X-CSRF-Token', bob.csrfToken)
       .send({ permission: 'DOWNLOAD' })
-      .expect(403);
+      .expect(404);
 
     // 3) Unauthorized revocation attempt
     await charlie.agent
       .delete(`/api/permissions/${permissionId}`)
       .set('X-CSRF-Token', charlie.csrfToken)
-      .expect(403);
+      .expect(404);
 
     // 4) Unauthorized delete attempt (concurrent rejected requests)
     await Promise.all([
       bob.agent
         .delete(`/api/documents/${docId}`)
         .set('X-CSRF-Token', bob.csrfToken)
-        .expect(403),
+        .expect(404),
       charlie.agent
         .delete(`/api/documents/${docId}`)
         .set('X-CSRF-Token', charlie.csrfToken)
-        .expect(403),
+        .expect(404),
     ]);
 
     // Verify document and permission records remain completely unmodified
@@ -877,11 +978,11 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
     await charlie.agent
       .delete(`/api/documents/${docId}`)
       .set('X-CSRF-Token', charlie.csrfToken)
-      .expect(403);
+      .expect(404);
     await charlie.agent
       .delete(`/api/permissions/${permissionId}`)
       .set('X-CSRF-Token', charlie.csrfToken)
-      .expect(403);
+      .expect(404);
 
     const verifyCharlieRedacted = async () => {
       // Unfiltered audit logs must never leak Alice's filename, documentId, or Bob's email
@@ -1039,7 +1140,7 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
         .set('X-CSRF-Token', bob.csrfToken)
         .set('Idempotency-Key', updateKey)
         .send({ permission: 'DOWNLOAD' })
-        .expect(403);
+        .expect(404);
     }
 
     // Repeated unauthorized revokePermission
@@ -1049,7 +1150,7 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
         .delete(`/api/permissions/${permissionId}`)
         .set('X-CSRF-Token', charlie.csrfToken)
         .set('Idempotency-Key', revokeKey)
-        .expect(403);
+        .expect(404);
     }
 
     // Repeated unauthorized deleteDocument
@@ -1059,7 +1160,7 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
         .delete(`/api/documents/${docId}`)
         .set('X-CSRF-Token', charlie.csrfToken)
         .set('Idempotency-Key', deleteKey)
-        .expect(403);
+        .expect(404);
     }
 
     // Verify document and permission remain untouched
@@ -1153,5 +1254,1286 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
         targetEntry!.id
       )
     ).rejects.toThrow(/AuditLog is append-only/i);
+  });
+
+  // --- Phase 2 Backend Security Hardening Tests ---
+
+  it('24. File upload validation enforces OOXML structure, ZIP-bomb/Zip-Slip limits, UTF-8/JSON syntax, MIME matching, and size limits', async () => {
+    const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+    // Valid minimal .docx OOXML archive
+    const validDocx = buildZipBuffer([
+      {
+        name: '[Content_Types].xml',
+        content:
+          '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+        compress: true,
+      },
+      {
+        name: 'word/document.xml',
+        content: '<w:document><w:body><w:p><w:r><w:t>TrustVault Valid Docx</w:t></w:r></w:p></w:body></w:document>',
+        compress: true,
+      },
+    ]);
+
+    const docxRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', validDocx, { filename: 'policy.docx', contentType: DOCX_MIME })
+      .expect(201);
+    expect(docxRes.body.document.extension).toBe('.docx');
+
+    // Valid minimal .xlsx OOXML archive
+    const validXlsx = buildZipBuffer([
+      {
+        name: '[Content_Types].xml',
+        content:
+          '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>',
+        compress: true,
+      },
+      {
+        name: 'xl/workbook.xml',
+        content: '<workbook><sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>',
+        compress: true,
+      },
+    ]);
+
+    const xlsxRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', validXlsx, { filename: 'budget.xlsx', contentType: XLSX_MIME })
+      .expect(201);
+    expect(xlsxRes.body.document.extension).toBe('.xlsx');
+
+    // Valid JSON and valid UTF-8 text (with Unicode, tabs, newlines) and valid PDF
+    await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from(JSON.stringify({ status: 'ok', quarter: 'Q4' }), 'utf8'), {
+        filename: 'report.json',
+        contentType: 'application/json',
+      })
+      .expect(201);
+
+    await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from('Quarterly summary — résumé\t2026\r\nApproved', 'utf8'), {
+        filename: 'notes-utf8.txt',
+        contentType: 'text/plain',
+      })
+      .expect(201);
+
+    await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n', 'utf8'), {
+        filename: 'brief.pdf',
+        contentType: 'application/pdf',
+      })
+      .expect(201);
+
+    // Reject arbitrary ZIP renamed as .docx or .xlsx
+    const genericZip = buildZipBuffer([{ name: 'hello.txt', content: 'just a zip' }]);
+    const fakeDocxRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', genericZip, { filename: 'fake.docx', contentType: DOCX_MIME })
+      .expect(400);
+    expect(fakeDocxRes.body.code).toBe('INVALID_OFFICE_DOCUMENT');
+
+    const fakeXlsxRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', genericZip, { filename: 'fake.xlsx', contentType: XLSX_MIME })
+      .expect(400);
+    expect(fakeXlsxRes.body.code).toBe('INVALID_OFFICE_DOCUMENT');
+
+    // Reject JAR archive renamed as .docx
+    const fakeJar = buildZipBuffer([
+      { name: 'META-INF/MANIFEST.MF', content: 'Manifest-Version: 1.0\r\nMain-Class: Evil\r\n' },
+      { name: '[Content_Types].xml', content: '<Types>wordprocessingml</Types>' },
+      { name: 'word/document.xml', content: '<w:document/>' },
+    ]);
+    await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', fakeJar, { filename: 'malware.docx', contentType: DOCX_MIME })
+      .expect(400);
+
+    // Reject valid .xlsx renamed as .docx (mismatched Office structure)
+    await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', validXlsx, { filename: 'swapped.docx', contentType: DOCX_MIME })
+      .expect(400);
+
+    // Reject malformed / truncated ZIP with PK header
+    await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00, 0xde, 0xad]), {
+        filename: 'corrupt.docx',
+        contentType: DOCX_MIME,
+      })
+      .expect(400);
+
+    // Reject ZIP containing Zip Slip traversal entry
+    const zipSlip = buildZipBuffer([
+      { name: '[Content_Types].xml', content: '<Types>wordprocessingml</Types>' },
+      { name: 'word/document.xml', content: '<w:document/>' },
+      { name: '../escaped.txt', content: 'pwned' },
+    ]);
+    await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', zipSlip, { filename: 'zipslip.docx', contentType: DOCX_MIME })
+      .expect(400);
+
+    // Reject high compression-ratio ZIP bomb (2 MB of zeroes compressed into a few KB)
+    const zipBomb = buildZipBuffer([
+      {
+        name: '[Content_Types].xml',
+        content: '<Types>wordprocessingml</Types>',
+      },
+      {
+        name: 'word/document.xml',
+        content: Buffer.alloc(2 * 1024 * 1024, 0x41),
+        compress: true,
+      },
+    ]);
+    const bombRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', zipBomb, { filename: 'bomb.docx', contentType: DOCX_MIME })
+      .expect(400);
+    expect(bombRes.body.code).toBe('ARCHIVE_LIMIT_EXCEEDED');
+
+    // Reject malformed JSON syntax
+    const badJsonRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from('{ "unclosed": true', 'utf8'), {
+        filename: 'broken.json',
+        contentType: 'application/json',
+      })
+      .expect(400);
+    expect(badJsonRes.body.code).toBe('INVALID_JSON_CONTENT');
+
+    // Reject .txt with null bytes, binary control chars, or invalid UTF-8
+    await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from('hello\0binary'), {
+        filename: 'nullbyte.txt',
+        contentType: 'text/plain',
+      })
+      .expect(400);
+
+    await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from([0x48, 0x69, 0x07, 0x08]), {
+        filename: 'control.txt',
+        contentType: 'text/plain',
+      })
+      .expect(400);
+
+    await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from([0xff, 0xfe, 0x80, 0x81]), {
+        filename: 'badutf8.txt',
+        contentType: 'text/plain',
+      })
+      .expect(400);
+
+    // Reject spoofed MIME type / mismatched extension
+    await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from('%PDF-1.4\n%%EOF'), {
+        filename: 'spoof.pdf',
+        contentType: 'text/plain',
+      })
+      .expect(400);
+
+    // Reject oversized upload (> 10 MB)
+    const oversizedBuf = Buffer.alloc(10 * 1024 * 1024 + 128, 0x61);
+    const oversizeRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', oversizedBuf, {
+        filename: 'too-big.txt',
+        contentType: 'text/plain',
+      })
+      .expect(413);
+    expect(oversizeRes.body.code).toBe('FILE_TOO_LARGE');
+  });
+
+  it('25. Public auth mutations enforce strict Origin/Referer verification and resist X-Forwarded-Host spoofing', async () => {
+    // Trusted Origin succeeds on login
+    await request(app)
+      .post('/api/auth/login')
+      .set('Origin', 'http://localhost:3000')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(200);
+
+    // Trusted Origin succeeds on register
+    await request(app)
+      .post('/api/auth/register')
+      .set('Origin', 'http://localhost:3000')
+      .send({
+        name: 'Origin Valid User',
+        email: 'origin-valid@trustvault.local',
+        password: 'ValidPassword123',
+      })
+      .expect(201);
+
+    // Untrusted Origin blocked on login and register
+    const evilLoginRes = await request(app)
+      .post('/api/auth/login')
+      .set('Origin', 'https://evil.example')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(403);
+    expect(evilLoginRes.body.code).toBe('INVALID_ORIGIN');
+
+    const evilRegisterRes = await request(app)
+      .post('/api/auth/register')
+      .set('Origin', 'https://evil.example')
+      .send({
+        name: 'Blocked User',
+        email: 'blocked-origin@trustvault.local',
+        password: 'ValidPassword123',
+      })
+      .expect(403);
+    expect(evilRegisterRes.body.code).toBe('INVALID_ORIGIN');
+
+    // Origin: null blocked on both endpoints
+    await request(app)
+      .post('/api/auth/login')
+      .set('Origin', 'null')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(403);
+
+    await request(app)
+      .post('/api/auth/register')
+      .set('Origin', 'null')
+      .send({
+        name: 'Null Origin User',
+        email: 'null-origin@trustvault.local',
+        password: 'ValidPassword123',
+      })
+      .expect(403);
+
+    // Missing Origin with untrusted Referer is blocked; trusted Referer succeeds
+    await request(app)
+      .post('/api/auth/login')
+      .set('Referer', 'https://attacker.example/login')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(403);
+
+    await request(app)
+      .post('/api/auth/login')
+      .set('Referer', 'http://localhost:3000/login')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(200);
+
+    // Missing both Origin and Referer (non-browser API client) is allowed
+    await request(app)
+      .post('/api/auth/login')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(200);
+
+    // Spoofed X-Forwarded-Host must NOT bypass Origin validation when trust proxy is false
+    const directApp = createApiApp({ trustProxy: false });
+    await request(directApp)
+      .post('/api/auth/login')
+      .set('X-Forwarded-Host', 'evil.example')
+      .set('Origin', 'https://evil.example')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(403);
+  });
+
+  it('26. Global security headers and enforcing CSP apply cleanly to API and SPA routes', async () => {
+    const apiRes = await request(app).get('/api/health').expect(200);
+    expect(apiRes.headers['content-security-policy']).toBe(API_CONTENT_SECURITY_POLICY);
+    expect(apiRes.headers['x-frame-options']).toBe('DENY');
+    expect(apiRes.headers['x-content-type-options']).toBe('nosniff');
+    expect(apiRes.headers['referrer-policy']).toBe('strict-origin-when-cross-origin');
+    expect(apiRes.headers['permissions-policy']).toContain('camera=()');
+    expect(apiRes.headers['x-dns-prefetch-control']).toBe('off');
+    expect(apiRes.headers['x-powered-by']).toBeUndefined();
+
+    // Non-API SPA route defaults strictly to 'self' for standalone, localhost, generic .run.app, and ALL production deployments
+    const defaultFrameAncestors = resolveFrameAncestors(undefined);
+    expect(defaultFrameAncestors).toBe("'self'");
+    expect(resolveFrameAncestors('')).toBe("'self'");
+    expect(
+      resolveFrameAncestors(undefined, {
+        nodeEnv: 'production',
+        appletId: 'feda803e-3c35-4484-98a5-3e72b2092d17',
+        appUrl: 'https://ais-dev-example-123.asia-east1.run.app',
+      })
+    ).toBe("'self'");
+    expect(
+      resolveFrameAncestors(undefined, {
+        nodeEnv: 'development',
+        appUrl: 'https://generic-app-123.us-central1.run.app',
+      })
+    ).toBe("'self'");
+    expect(
+      resolveFrameAncestors(undefined, {
+        nodeEnv: 'development',
+        appletId: 'feda803e-3c35-4484-98a5-3e72b2092d17',
+        appUrl: 'http://localhost:3000',
+      })
+    ).toBe("'self'");
+
+    // Verified non-production AI Studio preview allows ONLY 'self' and exact https://aistudio.google.com (no wildcards)
+    const previewFrameAncestors = resolveFrameAncestors(undefined, {
+      nodeEnv: 'development',
+      appletId: 'feda803e-3c35-4484-98a5-3e72b2092d17',
+      appUrl: 'https://ais-dev-example-123.asia-east1.run.app',
+    });
+    expect(previewFrameAncestors).toBe("'self' https://aistudio.google.com");
+
+    // Explicit CSP_FRAME_ANCESTORS overrides preview default (e.g. locking down to 'self' or 'none')
+    expect(
+      resolveFrameAncestors("'self'", {
+        nodeEnv: 'development',
+        appletId: 'feda803e-3c35-4484-98a5-3e72b2092d17',
+        appUrl: 'https://ais-dev-example-123.asia-east1.run.app',
+      })
+    ).toBe("'self'");
+
+    // Explicit narrow CSP_FRAME_ANCESTORS is permitted; broad wildcards and injection are rejected
+    expect(resolveFrameAncestors("'self' https://aistudio.google.com")).toBe(
+      "'self' https://aistudio.google.com"
+    );
+    expect(() => resolveFrameAncestors("'self' https://*.google.com")).toThrow(/wildcard/i);
+    expect(() => resolveFrameAncestors('*')).toThrow(/wildcard/i);
+    expect(() => resolveFrameAncestors("'self'; script-src *")).toThrow(/prohibited/i);
+
+    const spaTestApp = express();
+    spaTestApp.use(createSecurityHeaders({ frameAncestors: defaultFrameAncestors }));
+    spaTestApp.get('/', (_req, res) => {
+      res.type('html').send('<!doctype html><html><body>TrustVault</body></html>');
+    });
+
+    const spaRes = await request(spaTestApp).get('/').expect(200);
+    const spaCsp = spaRes.headers['content-security-policy'];
+    expect(spaCsp).toContain("default-src 'self'");
+    expect(spaCsp).toContain("object-src 'none'");
+    expect(spaCsp).toContain("base-uri 'self'");
+    expect(spaCsp).toContain("img-src 'self' data: blob:");
+    expect(spaCsp).toContain("frame-src 'self' blob:");
+    expect(spaCsp).toContain('https://fonts.googleapis.com');
+    expect(spaCsp).toContain('https://fonts.gstatic.com');
+    expect(spaCsp).toContain("frame-ancestors 'self'");
+    expect(spaRes.headers['x-frame-options']).toBe('SAMEORIGIN');
+
+    // Preview SPA app emits exact AI Studio frame-ancestors without conflicting X-Frame-Options,
+    // while API routes STILL enforce X-Frame-Options: DENY and frame-ancestors 'none'
+    const previewSpaApp = express();
+    previewSpaApp.use(createSecurityHeaders({ frameAncestors: previewFrameAncestors }));
+    previewSpaApp.get('/', (_req, res) => {
+      res.type('html').send('<!doctype html><html><body>TrustVault Preview</body></html>');
+    });
+    previewSpaApp.get('/api/health', (_req, res) => {
+      res.json({ status: 'ok' });
+    });
+
+    const previewSpaRes = await request(previewSpaApp).get('/').expect(200);
+    expect(previewSpaRes.headers['content-security-policy']).toContain(
+      "frame-ancestors 'self' https://aistudio.google.com"
+    );
+    expect(previewSpaRes.headers['content-security-policy']).not.toContain('*.google.com');
+    expect(previewSpaRes.headers['x-frame-options']).toBeUndefined();
+
+    const previewApiRes = await request(previewSpaApp).get('/api/health').expect(200);
+    expect(previewApiRes.headers['x-frame-options']).toBe('DENY');
+    expect(previewApiRes.headers['content-security-policy']).toBe(API_CONTENT_SECURITY_POLICY);
+
+    // Production SPA CSP forbids unsafe-inline and unsafe-eval scripts
+    const prodCsp = buildSpaContentSecurityPolicy('production', "'self'");
+    expect(prodCsp).toContain("script-src 'self';");
+    expect(prodCsp).not.toContain('unsafe-eval');
+  });
+
+  it('27. Dummy bcrypt hash cost matches configured env.bcryptRounds and prevents login email enumeration', async () => {
+    const dummyHash = getDummyPasswordHash();
+    expect(bcrypt.getRounds(dummyHash)).toBe(env.bcryptRounds);
+
+    const dbAlice = await prisma.user.findUniqueOrThrow({ where: { id: alice.user.id } });
+    expect(bcrypt.getRounds(dbAlice.passwordHash)).toBe(env.bcryptRounds);
+
+    const wrongPassRes = await request(app)
+      .post('/api/auth/login')
+      .send({ email: alice.user.email, password: 'WrongPassword999' })
+      .expect(401);
+
+    const unknownEmailRes = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'does-not-exist@trustvault.local', password: 'WrongPassword999' })
+      .expect(401);
+
+    expect(wrongPassRes.body).toEqual(unknownEmailRes.body);
+    expect(wrongPassRes.body.code).toBe('INVALID_CREDENTIALS');
+  });
+
+  it('28. Non-owner resource mutations return identical 404 responses to nonexistent IDs while preserving audit logs and 403/401 semantics', async () => {
+    const uploadRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from('Resource non-enumeration test doc'), {
+        filename: 'enum-secret.txt',
+        contentType: 'text/plain',
+      })
+      .expect(201);
+
+    const realDocId = uploadRes.body.document.id;
+    const missingDocId = '00000000-0000-4000-8000-000000000001';
+
+    const shareRes = await alice.agent
+      .post(`/api/documents/${realDocId}/share`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .send({ recipientEmail: bob.user.email, permission: 'VIEW' })
+      .expect(201);
+
+    const realPermId = shareRes.body.permission.id;
+    const missingPermId = '00000000-0000-4000-8000-000000000002';
+
+    // DELETE document: non-owner vs nonexistent -> identical 404 body
+    const delNonOwner = await charlie.agent
+      .delete(`/api/documents/${realDocId}`)
+      .set('X-CSRF-Token', charlie.csrfToken)
+      .expect(404);
+    const delMissing = await charlie.agent
+      .delete(`/api/documents/${missingDocId}`)
+      .set('X-CSRF-Token', charlie.csrfToken)
+      .expect(404);
+    expect(delNonOwner.body).toEqual(delMissing.body);
+
+    // SHARE document: non-owner vs nonexistent -> identical 404 body
+    const shareNonOwner = await charlie.agent
+      .post(`/api/documents/${realDocId}/share`)
+      .set('X-CSRF-Token', charlie.csrfToken)
+      .send({ recipientEmail: bob.user.email, permission: 'VIEW' })
+      .expect(404);
+    const shareMissing = await charlie.agent
+      .post(`/api/documents/${missingDocId}/share`)
+      .set('X-CSRF-Token', charlie.csrfToken)
+      .send({ recipientEmail: bob.user.email, permission: 'VIEW' })
+      .expect(404);
+    expect(shareNonOwner.body).toEqual(shareMissing.body);
+
+    // PATCH permission: non-owner vs nonexistent -> identical 404 body
+    const patchNonOwner = await charlie.agent
+      .patch(`/api/permissions/${realPermId}`)
+      .set('X-CSRF-Token', charlie.csrfToken)
+      .send({ permission: 'DOWNLOAD' })
+      .expect(404);
+    const patchMissing = await charlie.agent
+      .patch(`/api/permissions/${missingPermId}`)
+      .set('X-CSRF-Token', charlie.csrfToken)
+      .send({ permission: 'DOWNLOAD' })
+      .expect(404);
+    expect(patchNonOwner.body).toEqual(patchMissing.body);
+
+    // DELETE permission: non-owner vs nonexistent -> identical 404 body
+    const revokeNonOwner = await charlie.agent
+      .delete(`/api/permissions/${realPermId}`)
+      .set('X-CSRF-Token', charlie.csrfToken)
+      .expect(404);
+    const revokeMissing = await charlie.agent
+      .delete(`/api/permissions/${missingPermId}`)
+      .set('X-CSRF-Token', charlie.csrfToken)
+      .expect(404);
+    expect(revokeNonOwner.body).toEqual(revokeMissing.body);
+
+    // Audit records still captured all 4 unauthorized attempts against real resources
+    const unauthForDoc = await prisma.auditLog.findMany({
+      where: {
+        documentId: realDocId,
+        actorId: charlie.user.id,
+        eventType: 'UNAUTHORIZED_ACCESS',
+      },
+    });
+    expect(unauthForDoc).toHaveLength(4);
+
+    // VIEW recipient attempting /download STILL returns 403 DOWNLOAD_FORBIDDEN
+    const viewDownloadRes = await bob.agent
+      .get(`/api/documents/${realDocId}/download`)
+      .expect(403);
+    expect(viewDownloadRes.body.code).toBe('DOWNLOAD_FORBIDDEN');
+
+    // Unauthenticated request STILL returns 401
+    await request(app).delete(`/api/documents/${realDocId}`).expect(401);
+  });
+
+  it('29. Document view and download responses emit strict sandbox security headers and injection-safe Content-Disposition filenames', async () => {
+    const unicodeFilename = 'résumé—2026; "Q4".txt';
+    const uploadRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from('Download header hardening content', 'utf8'), {
+        filename: unicodeFilename,
+        contentType: 'text/plain',
+      })
+      .expect(201);
+
+    const docId = uploadRes.body.document.id;
+
+    const viewRes = await alice.agent.get(`/api/documents/${docId}/view`).expect(200);
+    expect(viewRes.headers['x-content-type-options']).toBe('nosniff');
+    expect(viewRes.headers['cache-control']).toContain('no-store');
+    expect(viewRes.headers['cache-control']).toContain('private');
+    expect(viewRes.headers['x-frame-options']).toBe('DENY');
+    expect(viewRes.headers['content-security-policy']).toBe(
+      "default-src 'none'; sandbox; frame-ancestors 'none'"
+    );
+    expect(viewRes.headers['content-disposition']).toMatch(/^inline; filename="[^"]+"; filename\*=UTF-8''/);
+
+    const dlRes = await alice.agent.get(`/api/documents/${docId}/download`).expect(200);
+    expect(dlRes.headers['x-content-type-options']).toBe('nosniff');
+    expect(dlRes.headers['cache-control']).toContain('no-store');
+    expect(dlRes.headers['cache-control']).toContain('private');
+    expect(dlRes.headers['x-frame-options']).toBe('DENY');
+    expect(dlRes.headers['content-security-policy']).toBe(
+      "default-src 'none'; sandbox; frame-ancestors 'none'"
+    );
+    expect(dlRes.headers['content-disposition']).toMatch(
+      /^attachment; filename="[^"]+"; filename\*=UTF-8''/
+    );
+
+    // Direct header injection sanitization verification (CRLF, quotes, semicolons, Unicode)
+    const sanitized = buildContentDispositionHeader(
+      'attachment',
+      'evil\r\nX-Injected: yes; "quote" résumé.txt'
+    );
+    expect(sanitized).not.toMatch(/[\r\n]/);
+    expect(sanitized.startsWith('attachment; filename="')).toBe(true);
+    expect(sanitized).toContain("filename*=UTF-8''");
+    expect(sanitized).not.toContain('filename="evil\r\n');
+    // ASCII fallback between quotes must contain no quotes or semicolons
+    const asciiMatch = sanitized.match(/filename="([^"]*)"/);
+    expect(asciiMatch).not.toBeNull();
+    expect(asciiMatch![1]).not.toMatch(/[";\\]/);
+  });
+
+  it('30. Express trust proxy requires explicit valid config, recognizes IPv6 loopback, and resists X-Forwarded-For spoofing', async () => {
+    // Unset / empty TRUST_PROXY strictly defaults to false (never inferred from APP_URL)
+    expect(parseTrustProxy(undefined)).toBe(false);
+    expect(parseTrustProxy('')).toBe(false);
+    expect(parseTrustProxy('false')).toBe(false);
+    expect(parseTrustProxy('0')).toBe(false);
+
+    // Explicit valid proxy configurations
+    expect(parseTrustProxy('1')).toBe(1);
+    expect(parseTrustProxy('2')).toBe(2);
+    expect(parseTrustProxy('loopback')).toBe('loopback');
+    expect(parseTrustProxy('127.0.0.1')).toBe('127.0.0.1');
+    expect(parseTrustProxy('10.0.0.0/8, 192.168.1.1')).toBe('10.0.0.0/8, 192.168.1.1');
+    expect(parseTrustProxy('[::1]')).toBe('::1');
+    expect(parseTrustProxy('::1/128')).toBe('::1/128');
+
+    // IPv6 loopback recognition including bracketed URL form
+    expect(isLoopbackHost('http://[::1]:3000')).toBe(true);
+    expect(isLoopbackHost('[::1]')).toBe(true);
+    expect(isLoopbackHost('::1')).toBe(true);
+    expect(isLoopbackHost('127.0.0.1')).toBe(true);
+    expect(isLoopbackHost('https://vault.example.com')).toBe(false);
+
+    // Invalid hop counts, boolean 'true', and malformed IP/CIDR configurations fail fast
+    expect(() => parseTrustProxy('true')).toThrow(/prohibited/i);
+    expect(() => parseTrustProxy('-1')).toThrow(/hop count/i);
+    expect(() => parseTrustProxy('11')).toThrow(/hop count/i);
+    expect(() => parseTrustProxy('999.999.999.999/32')).toThrow(/Invalid TRUST_PROXY/i);
+    expect(() => parseTrustProxy('10.0.0.1/33')).toThrow(/Invalid TRUST_PROXY/i);
+    expect(() => parseTrustProxy('::1/129')).toThrow(/Invalid TRUST_PROXY/i);
+    expect(() => parseTrustProxy('not-an-ip')).toThrow(/Invalid TRUST_PROXY/i);
+    expect(() => parseTrustProxy('...')).toThrow(/Invalid TRUST_PROXY/i);
+    expect(() => parseTrustProxy('10.0.0.1, ')).toThrow(/empty proxy entry/i);
+
+    // Direct deployment (trustProxy: false): spoofed X-Forwarded-For MUST NOT bypass rate limit
+    const directLimitedApp = createApiApp({
+      trustProxy: false,
+      enableRateLimitInTest: true,
+      apiRateLimitMax: 2,
+    });
+
+    await request(directLimitedApp)
+      .get('/api/health')
+      .set('X-Forwarded-For', '198.51.100.1')
+      .expect(200);
+    await request(directLimitedApp)
+      .get('/api/health')
+      .set('X-Forwarded-For', '198.51.100.2')
+      .expect(200);
+    const blockedSpoofRes = await request(directLimitedApp)
+      .get('/api/health')
+      .set('X-Forwarded-For', '198.51.100.3')
+      .expect(429);
+    expect(blockedSpoofRes.body.code).toBe('RATE_LIMIT_EXCEEDED');
+
+    // Reverse-proxy deployment (trustProxy: 1): distinct forwarded client IPs get independent buckets
+    const proxiedLimitedApp = createApiApp({
+      trustProxy: 1,
+      enableRateLimitInTest: true,
+      apiRateLimitMax: 2,
+    });
+
+    await request(proxiedLimitedApp)
+      .get('/api/health')
+      .set('X-Forwarded-For', '203.0.113.10')
+      .expect(200);
+    await request(proxiedLimitedApp)
+      .get('/api/health')
+      .set('X-Forwarded-For', '203.0.113.10')
+      .expect(200);
+    const clientABlocked = await request(proxiedLimitedApp)
+      .get('/api/health')
+      .set('X-Forwarded-For', '203.0.113.10')
+      .expect(429);
+    expect(clientABlocked.body.code).toBe('RATE_LIMIT_EXCEEDED');
+
+    // Separate client behind same proxy is not blocked by Client A
+    await request(proxiedLimitedApp)
+      .get('/api/health')
+      .set('X-Forwarded-For', '203.0.113.20')
+      .expect(200);
+  });
+
+  // --- Phase 2A Targeted Security Hardening Tests ---
+
+  it('31. Forwarded-proto/host spoofing, cross-scheme Origin, and malformed/cross-scheme Referer are blocked at HTTP level', async () => {
+    const directApp = createApiApp({ trustProxy: false });
+    const proxiedApp = createApiApp({ trustProxy: 1 });
+
+    // 1) X-Forwarded-Proto spoofing when trustProxy: false MUST NOT alter session cookie flags
+    const spoofProtoRes = await request(directApp)
+      .post('/api/auth/login')
+      .set('X-Forwarded-Proto', 'https')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(200);
+    const directCookie = String(spoofProtoRes.headers['set-cookie']);
+    expect(directCookie).toContain('SameSite=Lax');
+    expect(directCookie).not.toContain('SameSite=None');
+
+    // 2) Trusted proxy with X-Forwarded-Proto: https sets Secure + SameSite=None + Partitioned
+    const proxiedHttpsRes = await request(proxiedApp)
+      .post('/api/auth/login')
+      .set('X-Forwarded-Proto', 'https')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(200);
+    const proxiedCookie = String(proxiedHttpsRes.headers['set-cookie']);
+    expect(proxiedCookie).toContain('Secure');
+    expect(proxiedCookie).toContain('SameSite=None');
+
+    // 3) Multi-value X-Forwarded-Proto uses rightmost proxy value (attacker prepended 'https', proxy appended 'http')
+    const spoofMultiProtoRes = await request(proxiedApp)
+      .post('/api/auth/login')
+      .set('X-Forwarded-Proto', 'https, http')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(200);
+    expect(String(spoofMultiProtoRes.headers['set-cookie'])).toContain('SameSite=Lax');
+
+    // 4) Cross-scheme Origin rejection: HTTP Origin MUST be rejected for HTTPS host behind trusted proxy
+    const crossSchemeRes = await request(proxiedApp)
+      .post('/api/auth/login')
+      .set('Host', 'vault.example.com')
+      .set('X-Forwarded-Proto', 'https')
+      .set('Origin', 'http://vault.example.com')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(403);
+    expect(crossSchemeRes.body.code).toBe('INVALID_ORIGIN');
+
+    // Matching HTTPS Origin for HTTPS host succeeds
+    await request(proxiedApp)
+      .post('/api/auth/login')
+      .set('Host', 'vault.example.com')
+      .set('X-Forwarded-Proto', 'https')
+      .set('Origin', 'https://vault.example.com')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(200);
+
+    // 5) Leftmost attacker-supplied X-Forwarded-Host cannot bypass Origin validation behind proxy
+    await request(proxiedApp)
+      .post('/api/auth/login')
+      .set('X-Forwarded-Proto', 'https')
+      .set('X-Forwarded-Host', 'evil.example, vault.example.com')
+      .set('Origin', 'https://evil.example')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(403);
+
+    // 6) Cross-scheme Referer, malformed Referer, and empty Referer are rejected
+    await request(proxiedApp)
+      .post('/api/auth/login')
+      .set('Host', 'vault.example.com')
+      .set('X-Forwarded-Proto', 'https')
+      .set('Referer', 'http://vault.example.com/signin')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(403);
+
+    await request(directApp)
+      .post('/api/auth/login')
+      .set('Referer', 'not-a-valid-url')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(403);
+
+    await request(directApp)
+      .post('/api/auth/login')
+      .set('Referer', '')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(403);
+
+    // Valid matching HTTPS Referer succeeds
+    await request(proxiedApp)
+      .post('/api/auth/login')
+      .set('Host', 'vault.example.com')
+      .set('X-Forwarded-Proto', 'https')
+      .set('Referer', 'https://vault.example.com/signin')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(200);
+  });
+
+  it('32. ZIP/OOXML parser rejects ZIP64, multi-disk, duplicate entries, overlapping offsets, >500 entries, and case-insensitive JAR manifests', async () => {
+    const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const validContentTypes =
+      '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>';
+    const validWordDoc = '<w:document><w:body><w:p><w:r><w:t>OK</w:t></w:r></w:p></w:body></w:document>';
+
+    // 1) Multi-disk ZIP archive (diskNumber = 1 in EOCD)
+    const multiDiskZip = Buffer.from(
+      buildZipBuffer([
+        { name: '[Content_Types].xml', content: validContentTypes },
+        { name: 'word/document.xml', content: validWordDoc },
+      ])
+    );
+    multiDiskZip.writeUInt16LE(1, multiDiskZip.length - 18); // EOCD diskNumber = 1
+    const multiDiskRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', multiDiskZip, { filename: 'multidisk.docx', contentType: DOCX_MIME })
+      .expect(400);
+    expect(multiDiskRes.body.code).toBe('INVALID_ARCHIVE_STRUCTURE');
+
+    // 2) ZIP64 sentinel (totalEntries = 0xffff in EOCD)
+    const zip64Sentinel = Buffer.from(
+      buildZipBuffer([
+        { name: '[Content_Types].xml', content: validContentTypes },
+        { name: 'word/document.xml', content: validWordDoc },
+      ])
+    );
+    zip64Sentinel.writeUInt16LE(0xffff, zip64Sentinel.length - 12); // EOCD totalEntries = 0xffff
+    const zip64Res = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', zip64Sentinel, { filename: 'zip64.docx', contentType: DOCX_MIME })
+      .expect(400);
+    expect(zip64Res.body.code).toBe('ARCHIVE_LIMIT_EXCEEDED');
+
+    // 3) Case-insensitive duplicate ZIP entries ([Content_Types].xml + [content_types].xml)
+    const dupEntriesZip = buildZipBuffer([
+      { name: '[Content_Types].xml', content: validContentTypes },
+      { name: '[content_types].xml', content: '<Types>duplicate</Types>' },
+      { name: 'word/document.xml', content: validWordDoc },
+    ]);
+    const dupRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', dupEntriesZip, { filename: 'dup.docx', contentType: DOCX_MIME })
+      .expect(400);
+    expect(dupRes.body.code).toBe('INVALID_ARCHIVE_STRUCTURE');
+
+    // 4) Overlapping local-file data ranges (entry #2 has a valid LFH nested inside entry #1's stored payload)
+    const entry2Name = Buffer.from('word/document.xml', 'utf8');
+    const entry2Data = Buffer.from(validWordDoc, 'utf8');
+    const embeddedLfh2 = Buffer.alloc(30 + entry2Name.length + entry2Data.length);
+    embeddedLfh2.writeUInt32LE(0x04034b50, 0);
+    embeddedLfh2.writeUInt16LE(20, 4);
+    embeddedLfh2.writeUInt16LE(0, 6);
+    embeddedLfh2.writeUInt16LE(0, 8);
+    embeddedLfh2.writeUInt32LE(entry2Data.length, 18);
+    embeddedLfh2.writeUInt32LE(entry2Data.length, 22);
+    embeddedLfh2.writeUInt16LE(entry2Name.length, 26);
+    embeddedLfh2.writeUInt16LE(0, 28);
+    entry2Name.copy(embeddedLfh2, 30);
+    entry2Data.copy(embeddedLfh2, 30 + entry2Name.length);
+
+    const entry1Payload = Buffer.concat([Buffer.from(validContentTypes, 'utf8'), embeddedLfh2]);
+    const overlapZip = Buffer.from(
+      buildZipBuffer([
+        { name: '[Content_Types].xml', content: entry1Payload },
+        { name: 'word/document.xml', content: entry2Data },
+      ])
+    );
+    const eocdOff = overlapZip.length - 22;
+    const cdStart = overlapZip.readUInt32LE(eocdOff + 16);
+    const firstNameLen = overlapZip.readUInt16LE(cdStart + 28);
+    const secondCdOffset = cdStart + 46 + firstNameLen;
+    // Point entry #2's localHeaderOffset directly at embeddedLfh2 inside entry #1's data range
+    const embeddedLfh2Offset = 30 + firstNameLen + Buffer.byteLength(validContentTypes, 'utf8');
+    overlapZip.writeUInt32LE(embeddedLfh2Offset, secondCdOffset + 42);
+    const overlapRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', overlapZip, { filename: 'overlap.docx', contentType: DOCX_MIME })
+      .expect(400);
+    expect(overlapRes.body.code).toBe('INVALID_ARCHIVE_STRUCTURE');
+    expect(overlapRes.body.error).toMatch(/overlapping/i);
+
+    // 5) Excessive ZIP entry count (> 500 entries)
+    const manyEntries: Array<{ name: string; content: string }> = [
+      { name: '[Content_Types].xml', content: validContentTypes },
+      { name: 'word/document.xml', content: validWordDoc },
+    ];
+    for (let i = 0; i < 500; i++) {
+      manyEntries.push({ name: `word/extra_${i}.xml`, content: '<x/>' });
+    }
+    const tooManyEntriesZip = buildZipBuffer(manyEntries);
+    const entryCountRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', tooManyEntriesZip, { filename: 'many.docx', contentType: DOCX_MIME })
+      .expect(400);
+    expect(entryCountRes.body.code).toBe('ARCHIVE_LIMIT_EXCEEDED');
+
+    // 6) Case-insensitive JAR manifest detection (meta-inf/manifest.mf)
+    const lowercaseJar = buildZipBuffer([
+      { name: 'meta-inf/manifest.mf', content: 'Manifest-Version: 1.0\r\n' },
+      { name: '[Content_Types].xml', content: validContentTypes },
+      { name: 'word/document.xml', content: validWordDoc },
+    ]);
+    const jarRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', lowercaseJar, { filename: 'jar-lower.docx', contentType: DOCX_MIME })
+      .expect(400);
+    expect(jarRes.body.code).toBe('INVALID_OFFICE_DOCUMENT');
+  });
+
+  it('33. OOXML validation catches spoofed Central Directory uncompressedSize via bounded actual decompression and rejects invalid XML/XXE', async () => {
+    const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const validDocxContentTypes =
+      '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>';
+    const validXlsxContentTypes =
+      '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>';
+
+    // 1) Spoofed header ZIP bomb: real deflated payload inflates to 512 KB, but both LFH and CD lie and claim 64 bytes
+    const realBigPayload = Buffer.from(
+      `<w:document><w:body>${'A'.repeat(512 * 1024)}</w:body></w:document>`,
+      'utf8'
+    );
+    const spoofedZip = Buffer.from(
+      buildZipBuffer([
+        { name: '[Content_Types].xml', content: validDocxContentTypes, compress: true },
+        { name: 'word/document.xml', content: realBigPayload, compress: true },
+      ])
+    );
+    // Patch uncompressedSize to 64 in both LFH and CD for entry #2 (word/document.xml)
+    const eocdOff = spoofedZip.length - 22;
+    const cdStart = spoofedZip.readUInt32LE(eocdOff + 16);
+    const cd1NameLen = spoofedZip.readUInt16LE(cdStart + 28);
+    const cd2Off = cdStart + 46 + cd1NameLen;
+    const lfh2Off = spoofedZip.readUInt32LE(cd2Off + 42);
+    spoofedZip.writeUInt32LE(64, cd2Off + 24);
+    spoofedZip.writeUInt32LE(64, lfh2Off + 22);
+
+    const spoofBombRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', spoofedZip, { filename: 'spoof-bomb.docx', contentType: DOCX_MIME })
+      .expect(400);
+    expect(spoofBombRes.body.code).toBe('ARCHIVE_LIMIT_EXCEEDED');
+
+    // 2) Malformed / unclosed XML in word/document.xml
+    const malformedDocx = buildZipBuffer([
+      { name: '[Content_Types].xml', content: validDocxContentTypes, compress: true },
+      { name: 'word/document.xml', content: '<w:document><w:body>unclosed', compress: true },
+    ]);
+    const malformedRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', malformedDocx, { filename: 'bad-xml.docx', contentType: DOCX_MIME })
+      .expect(400);
+    expect(malformedRes.body.code).toBe('INVALID_OFFICE_DOCUMENT');
+
+    // 3) Wrong XML root element in word/document.xml
+    const wrongRootDocx = buildZipBuffer([
+      { name: '[Content_Types].xml', content: validDocxContentTypes, compress: true },
+      { name: 'word/document.xml', content: '<html lang="en"><body>not word</body></html>', compress: true },
+    ]);
+    const wrongRootRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', wrongRootDocx, { filename: 'wrong-root.docx', contentType: DOCX_MIME })
+      .expect(400);
+    expect(wrongRootRes.body.code).toBe('INVALID_OFFICE_DOCUMENT');
+
+    // 4) Prohibited XXE / DOCTYPE declaration inside xl/workbook.xml
+    const xxeXlsx = buildZipBuffer([
+      { name: '[Content_Types].xml', content: validXlsxContentTypes, compress: true },
+      {
+        name: 'xl/workbook.xml',
+        content:
+          '<?xml version="1.0"?><!DOCTYPE workbook [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><workbook>&xxe;</workbook>',
+        compress: true,
+      },
+    ]);
+    const xxeRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', xxeXlsx, { filename: 'xxe.xlsx', contentType: XLSX_MIME })
+      .expect(400);
+    expect(xxeRes.body.code).toBe('INVALID_OFFICE_DOCUMENT');
+  });
+
+  it('34. Multipart upload enforces explicit field count, field size, file count, and part count limits with safe errors', async () => {
+    // Legitimate upload with description succeeds
+    await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .field('description', 'Legitimate quarterly filing')
+      .attach('file', Buffer.from('Valid body'), {
+        filename: 'valid-multipart.txt',
+        contentType: 'text/plain',
+      })
+      .expect(201);
+
+    // Oversized text field (> 8 KB) rejected safely with 413 FIELD_TOO_LARGE
+    const bigFieldRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .field('description', 'X'.repeat(9 * 1024))
+      .attach('file', Buffer.from('Valid body'), {
+        filename: 'big-field.txt',
+        contentType: 'text/plain',
+      })
+      .expect(413);
+    expect(bigFieldRes.body.code).toBe('FIELD_TOO_LARGE');
+
+    // Too many multipart form fields (> 5 fields) rejected safely with 400
+    const manyFieldsReq = alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken);
+    for (let i = 1; i <= 7; i++) {
+      manyFieldsReq.field(`extra_${i}`, `val_${i}`);
+    }
+    const manyFieldsRes = await manyFieldsReq
+      .attach('file', Buffer.from('Valid body'), {
+        filename: 'many-fields.txt',
+        contentType: 'text/plain',
+      })
+      .expect(400);
+    expect(['TOO_MANY_FIELDS', 'TOO_MANY_PARTS']).toContain(manyFieldsRes.body.code);
+
+    // Multiple files in one request rejected safely with 400
+    const multiFileRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from('File 1'), {
+        filename: 'one.txt',
+        contentType: 'text/plain',
+      })
+      .attach('file', Buffer.from('File 2'), {
+        filename: 'two.txt',
+        contentType: 'text/plain',
+      })
+      .expect(400);
+    expect(['TOO_MANY_FILES', 'UNEXPECTED_FILE_FIELD']).toContain(multiFileRes.body.code);
+  });
+
+  it('35. Authentication rate limiter actively enforces 429 RATE_LIMIT_EXCEEDED on login, register, and change-password', async () => {
+    // Separate app instance for login rate-limit check
+    const loginLimitApp = createApiApp({
+      trustProxy: false,
+      enableRateLimitInTest: true,
+      apiRateLimitMax: 100,
+      authRateLimitMax: 2,
+    });
+
+    await request(loginLimitApp)
+      .post('/api/auth/login')
+      .send({ email: alice.user.email, password: 'WrongPass1' })
+      .expect(401);
+    await request(loginLimitApp)
+      .post('/api/auth/login')
+      .send({ email: alice.user.email, password: 'WrongPass2' })
+      .expect(401);
+    const login429 = await request(loginLimitApp)
+      .post('/api/auth/login')
+      .send({ email: alice.user.email, password: 'WrongPass3' })
+      .expect(429);
+    expect(login429.body.code).toBe('RATE_LIMIT_EXCEEDED');
+
+    // Separate app instance for register rate-limit check
+    const registerLimitApp = createApiApp({
+      trustProxy: false,
+      enableRateLimitInTest: true,
+      apiRateLimitMax: 100,
+      authRateLimitMax: 2,
+    });
+
+    await request(registerLimitApp)
+      .post('/api/auth/register')
+      .send({ name: 'Rate User One', email: 'rl1@trustvault.local', password: 'ValidPassword123' })
+      .expect(201);
+    await request(registerLimitApp)
+      .post('/api/auth/register')
+      .send({ name: 'Rate User Two', email: 'rl2@trustvault.local', password: 'ValidPassword123' })
+      .expect(201);
+    const register429 = await request(registerLimitApp)
+      .post('/api/auth/register')
+      .send({ name: 'Rate User Three', email: 'rl3@trustvault.local', password: 'ValidPassword123' })
+      .expect(429);
+    expect(register429.body.code).toBe('RATE_LIMIT_EXCEEDED');
+
+    // Separate app instance for authenticated change-password rate-limit check
+    const changePwLimitApp = createApiApp({
+      trustProxy: false,
+      enableRateLimitInTest: true,
+      apiRateLimitMax: 100,
+      authRateLimitMax: 3,
+    });
+    const pwAgent = request.agent(changePwLimitApp);
+    const pwReg = await pwAgent
+      .post('/api/auth/register')
+      .send({ name: 'PW Rate User', email: 'pw-rl@trustvault.local', password: 'OldPassword123' })
+      .expect(201);
+    const pwCsrf = pwReg.body.csrfToken;
+
+    // 1st change-password (legitimate) succeeds (uses slot 2 of 3)
+    await pwAgent
+      .post('/api/auth/change-password')
+      .set('X-CSRF-Token', pwCsrf)
+      .send({ currentPassword: 'OldPassword123', newPassword: 'NewPassword456' })
+      .expect(200);
+
+    // 2nd change-password (wrong current password) hits 400 (uses slot 3 of 3)
+    await pwAgent
+      .post('/api/auth/change-password')
+      .set('X-CSRF-Token', pwCsrf)
+      .send({ currentPassword: 'WrongPassword999', newPassword: 'AnotherPassword789' })
+      .expect(400);
+
+    // 3rd attempt exceeds authRateLimitMax -> 429 RATE_LIMIT_EXCEEDED
+    const changePw429 = await pwAgent
+      .post('/api/auth/change-password')
+      .set('X-CSRF-Token', pwCsrf)
+      .send({ currentPassword: 'NewPassword456', newPassword: 'AnotherPassword789' })
+      .expect(429);
+    expect(changePw429.body.code).toBe('RATE_LIMIT_EXCEEDED');
+  });
+
+  it('36. API security headers apply consistently to lowercase, uppercase, and mixed-case API paths', async () => {
+    const mixedCaseApp = createApiApp({ trustProxy: false });
+
+    for (const apiPath of ['/api/health', '/API/health', '/Api/health', '/aPi/health']) {
+      const res = await request(mixedCaseApp).get(apiPath).expect(200);
+      expect(res.headers['x-frame-options']).toBe('DENY');
+      expect(res.headers['content-security-policy']).toBe(API_CONTENT_SECURITY_POLICY);
+    }
+
+    // Bare /API (404 API fallback) also receives strict API framing headers
+    const bareApiRes = await request(mixedCaseApp).get('/API').expect(404);
+    expect(bareApiRes.headers['x-frame-options']).toBe('DENY');
+    expect(bareApiRes.headers['content-security-policy']).toBe(API_CONTENT_SECURITY_POLICY);
+
+    // Preview-framed SPA app still applies strict API headers on /API/* while preserving preview SPA framing on /
+    const previewApp = express();
+    previewApp.use(
+      createSecurityHeaders({
+        nodeEnv: 'development',
+        frameAncestors: "'self' https://aistudio.google.com",
+      })
+    );
+    previewApp.get('/', (_req, res) => res.type('html').send('<html><body>SPA</body></html>'));
+    previewApp.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
+
+    const spaRes = await request(previewApp).get('/').expect(200);
+    expect(spaRes.headers['content-security-policy']).toContain(
+      "frame-ancestors 'self' https://aistudio.google.com"
+    );
+    expect(spaRes.headers['x-frame-options']).toBeUndefined();
+
+    for (const apiPath of ['/api/health', '/API/health', '/Api/health']) {
+      const apiRes = await request(previewApp).get(apiPath).expect(200);
+      expect(apiRes.headers['x-frame-options']).toBe('DENY');
+      expect(apiRes.headers['content-security-policy']).toBe(API_CONTENT_SECURITY_POLICY);
+    }
+  });
+
+  it('37. Forwarded headers are rejected from untrusted direct peers even when IP/CIDR trust proxy is active', async () => {
+    // Configure trust proxy to a remote CIDR (198.51.100.0/24) that does NOT include Supertest's loopback peer
+    const cidrProxyApp = createApiApp({ trustProxy: '198.51.100.0/24' });
+
+    // 1) Untrusted loopback peer cannot spoof X-Forwarded-Host to bypass Origin validation
+    const spoofHostRes = await request(cidrProxyApp)
+      .post('/api/auth/login')
+      .set('X-Forwarded-Host', 'evil.example')
+      .set('X-Forwarded-Proto', 'https')
+      .set('Origin', 'https://evil.example')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(403);
+    expect(spoofHostRes.body.code).toBe('INVALID_ORIGIN');
+
+    // 2) Untrusted loopback peer cannot spoof X-Forwarded-Proto: https to trigger Secure/SameSite=None cookies
+    const untrustedProtoLogin = await request(cidrProxyApp)
+      .post('/api/auth/login')
+      .set('X-Forwarded-Proto', 'https')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(200);
+    const untrustedCookies = ([] as string[]).concat(
+      untrustedProtoLogin.headers['set-cookie'] ?? []
+    );
+    expect(untrustedCookies.some((c) => c.includes('SameSite=Lax'))).toBe(true);
+    expect(untrustedCookies.some((c) => c.includes('Secure'))).toBe(false);
+
+    // 3) Conversely, when trust proxy matches the connecting peer ('loopback'), legitimate proxy headers ARE honored
+    const loopbackProxyApp = createApiApp({ trustProxy: 'loopback' });
+    const trustedProxyLogin = await request(loopbackProxyApp)
+      .post('/api/auth/login')
+      .set('X-Forwarded-Proto', 'https')
+      .set('X-Forwarded-Host', 'vault.trusted.example')
+      .set('Origin', 'https://vault.trusted.example')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(200);
+    const trustedCookies = ([] as string[]).concat(trustedProxyLogin.headers['set-cookie'] ?? []);
+    expect(trustedCookies.some((c) => c.includes('Secure') && c.includes('SameSite=None'))).toBe(
+      true
+    );
+
+    // Even behind a trusted loopback proxy, cross-scheme HTTP Origin against HTTPS X-Forwarded-Proto is rejected
+    await request(loopbackProxyApp)
+      .post('/api/auth/login')
+      .set('X-Forwarded-Proto', 'https')
+      .set('X-Forwarded-Host', 'vault.trusted.example')
+      .set('Origin', 'http://vault.trusted.example')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(403);
+  });
+
+  it('38. Strict configuration validation rejects /0 catch-all CIDRs and non-strict BCRYPT_ROUNDS values', () => {
+    // TRUST_PROXY rejects catch-all /0 CIDRs while preserving legitimate specific CIDRs and subnets
+    expect(() => parseTrustProxy('0.0.0.0/0')).toThrow(/Invalid TRUST_PROXY/i);
+    expect(() => parseTrustProxy('::/0')).toThrow(/Invalid TRUST_PROXY/i);
+    expect(() => parseTrustProxy('10.0.0.0/0')).toThrow(/Invalid TRUST_PROXY/i);
+    expect(() => parseTrustProxy('fe80::/0')).toThrow(/Invalid TRUST_PROXY/i);
+
+    expect(parseTrustProxy('10.0.0.0/8')).toBe('10.0.0.0/8');
+    expect(parseTrustProxy('192.168.1.10/32')).toBe('192.168.1.10/32');
+    expect(parseTrustProxy('fd00::/8')).toBe('fd00::/8');
+    expect(parseTrustProxy('loopback')).toBe('loopback');
+
+    // BCRYPT_ROUNDS strict numeric validation
+    expect(parseBcryptRounds(undefined, { isTest: false })).toBe(12);
+    expect(parseBcryptRounds(undefined, { isTest: true })).toBe(4);
+    expect(parseBcryptRounds('10', { isTest: false })).toBe(10);
+    expect(parseBcryptRounds('12', { isTest: false })).toBe(12);
+    expect(parseBcryptRounds('16', { isTest: false })).toBe(16);
+    expect(parseBcryptRounds('12', { isTest: true })).toBe(4);
+
+    for (const invalidRounds of ['', '   ', '12abc', '12.5', '9', '17', '-12', 'abc', '0']) {
+      expect(() => parseBcryptRounds(invalidRounds, { isTest: false })).toThrow(
+        /Invalid BCRYPT_ROUNDS/i
+      );
+      expect(() => parseBcryptRounds(invalidRounds, { isTest: true })).toThrow(
+        /Invalid BCRYPT_ROUNDS/i
+      );
+    }
+  });
+
+  it('39. Production HSTS is emitted strictly for verified production HTTPS requests and never for HTTP or development', async () => {
+    // 1) Production + trusted proxy HTTPS -> emits HSTS
+    const prodTrustedProxyApp = express();
+    prodTrustedProxyApp.set('trust proxy', 'loopback');
+    prodTrustedProxyApp.use(createSecurityHeaders({ nodeEnv: 'production', frameAncestors: "'self'" }));
+    prodTrustedProxyApp.get('/', (_req, res) => res.type('html').send('<html>OK</html>'));
+    prodTrustedProxyApp.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
+
+    const prodHttpsSpa = await request(prodTrustedProxyApp)
+      .get('/')
+      .set('X-Forwarded-Proto', 'https')
+      .expect(200);
+    expect(prodHttpsSpa.headers['strict-transport-security']).toBe(
+      'max-age=31536000; includeSubDomains'
+    );
+
+    const prodHttpsApi = await request(prodTrustedProxyApp)
+      .get('/api/health')
+      .set('X-Forwarded-Proto', 'https')
+      .expect(200);
+    expect(prodHttpsApi.headers['strict-transport-security']).toBe(
+      'max-age=31536000; includeSubDomains'
+    );
+
+    // 2) Production HTTP (both direct and X-Forwarded-Proto: http) -> NO HSTS
+    const prodHttpDirect = await request(prodTrustedProxyApp).get('/').expect(200);
+    expect(prodHttpDirect.headers['strict-transport-security']).toBeUndefined();
+
+    const prodHttpForwarded = await request(prodTrustedProxyApp)
+      .get('/')
+      .set('X-Forwarded-Proto', 'http')
+      .expect(200);
+    expect(prodHttpForwarded.headers['strict-transport-security']).toBeUndefined();
+
+    // 3) Production with untrusted peer (CIDR mismatch) sending spoofed X-Forwarded-Proto: https -> NO HSTS
+    const prodUntrustedProxyApp = express();
+    prodUntrustedProxyApp.set('trust proxy', '198.51.100.0/24');
+    prodUntrustedProxyApp.use(
+      createSecurityHeaders({ nodeEnv: 'production', frameAncestors: "'self'" })
+    );
+    prodUntrustedProxyApp.get('/', (_req, res) => res.type('html').send('<html>OK</html>'));
+
+    const spoofedHttpsRes = await request(prodUntrustedProxyApp)
+      .get('/')
+      .set('X-Forwarded-Proto', 'https')
+      .expect(200);
+    expect(spoofedHttpsRes.headers['strict-transport-security']).toBeUndefined();
+
+    // 4) Development mode -> NO HSTS even on trusted proxy HTTPS
+    const devTrustedProxyApp = express();
+    devTrustedProxyApp.set('trust proxy', 'loopback');
+    devTrustedProxyApp.use(createSecurityHeaders({ nodeEnv: 'development', frameAncestors: "'self'" }));
+    devTrustedProxyApp.get('/', (_req, res) => res.type('html').send('<html>OK</html>'));
+
+    const devHttpsRes = await request(devTrustedProxyApp)
+      .get('/')
+      .set('X-Forwarded-Proto', 'https')
+      .expect(200);
+    expect(devHttpsRes.headers['strict-transport-security']).toBeUndefined();
+
+    // 5) Direct encrypted TLS socket (socket.encrypted = true) in production -> emits HSTS even when trust proxy is false
+    const directTlsHeaders: Record<string, string> = {};
+    const prodMiddleware = createSecurityHeaders({ nodeEnv: 'production', frameAncestors: "'self'" });
+    let nextCalled = false;
+    prodMiddleware(
+      {
+        path: '/',
+        socket: { encrypted: true },
+        app: { get: () => false },
+        get: () => undefined,
+      } as unknown as express.Request,
+      {
+        setHeader: (name: string, value: string) => {
+          directTlsHeaders[name.toLowerCase()] = value;
+        },
+      } as unknown as express.Response,
+      () => {
+        nextCalled = true;
+      }
+    );
+    expect(nextCalled).toBe(true);
+    expect(directTlsHeaders['strict-transport-security']).toBe(
+      'max-age=31536000; includeSubDomains'
+    );
+
+    // Final audit chain verification across the entire test suite
+    const finalChain = await verifyAuditChain();
+    expect(finalChain.valid).toBe(true);
   });
 });

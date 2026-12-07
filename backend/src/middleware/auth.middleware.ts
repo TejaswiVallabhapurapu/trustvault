@@ -1,6 +1,10 @@
 import type { NextFunction, Request, Response } from 'express';
 import { env } from '../config/env.js';
 import { SafeUser, validateSessionToken } from '../services/auth.service.js';
+import {
+  getTrustedForwardedHeaderValue,
+  isRequestFromTrustedProxy,
+} from './csrf.middleware.js';
 
 export interface AuthContext {
   user: SafeUser;
@@ -21,12 +25,21 @@ declare global {
 }
 
 function isHttpsRequest(req: Request): boolean {
-  if (req.secure) return true;
-  const forwardedProto = req.get('x-forwarded-proto');
-  if (forwardedProto && forwardedProto.split(',')[0].trim() === 'https') {
+  const socket = req.socket as { encrypted?: boolean } | undefined;
+  if (socket?.encrypted) {
     return true;
   }
-  return false;
+
+  // Only trust X-Forwarded-Proto when the connecting peer IP matches Express's trust proxy config
+  const forwardedProto = getTrustedForwardedHeaderValue(req, 'x-forwarded-proto')?.toLowerCase();
+  if (forwardedProto === 'https') {
+    return true;
+  }
+  if (forwardedProto === 'http') {
+    return false;
+  }
+
+  return isRequestFromTrustedProxy(req) && Boolean(req.secure);
 }
 
 export function setSessionCookie(

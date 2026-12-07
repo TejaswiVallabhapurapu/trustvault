@@ -25,7 +25,8 @@ async function startServer() {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
     app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api/')) {
+      const lowerPath = req.path.toLowerCase();
+      if (lowerPath === '/api' || lowerPath.startsWith('/api/')) {
         next();
         return;
       }

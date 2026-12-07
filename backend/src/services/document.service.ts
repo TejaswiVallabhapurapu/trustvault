@@ -509,11 +509,7 @@ export async function deleteDocument(
         });
         return {
           kind: 'error',
-          error: new AppError(
-            403,
-            'OWNER_ONLY_ACTION',
-            'Only the document owner can delete this document.'
-          ),
+          error: new AppError(404, 'DOCUMENT_NOT_FOUND', 'Document not found or access denied.'),
         };
       }
 

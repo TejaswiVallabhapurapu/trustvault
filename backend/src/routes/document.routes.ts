@@ -24,6 +24,9 @@ const upload = multer({
   limits: {
     fileSize: env.maxFileSizeBytes,
     files: 1,
+    fields: 5,
+    fieldSize: 8 * 1024, // 8 KB max per multipart text field (description max is 500 chars)
+    parts: 6, // 1 file + up to 5 non-file fields
   },
 });
 

@@ -10,9 +10,16 @@ import {
   withAuditWriteLock,
 } from './audit.service.js';
 
-// Precomputed dummy bcrypt hash used to equalize timing when login email does not exist
-const DUMMY_PASSWORD_HASH =
-  '$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
+// Dynamically generated dummy bcrypt hash matching env.bcryptRounds so unknown-email logins
+// perform the exact same bcrypt work factor as registered user password verifications.
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync(
+  'trustvault-dummy-password-timing-equalizer-v1',
+  env.bcryptRounds
+);
+
+export function getDummyPasswordHash(): string {
+  return DUMMY_PASSWORD_HASH;
+}
 
 export interface SafeUser {
   id: string;

@@ -113,11 +113,7 @@ export async function shareDocument(input: {
         });
         return {
           kind: 'error',
-          error: new AppError(
-            403,
-            'OWNER_ONLY_ACTION',
-            'Only the document owner can share this document.'
-          ),
+          error: new AppError(404, 'DOCUMENT_NOT_FOUND', 'Document not found or access denied.'),
         };
       }
 
@@ -283,7 +279,11 @@ export async function updatePermission(input: {
       if (!existing) {
         return {
           kind: 'error',
-          error: new AppError(404, 'PERMISSION_NOT_FOUND', 'Permission record not found.'),
+          error: new AppError(
+            404,
+            'PERMISSION_NOT_FOUND',
+            'Permission record not found or access denied.'
+          ),
         };
       }
 
@@ -308,9 +308,9 @@ export async function updatePermission(input: {
         return {
           kind: 'error',
           error: new AppError(
-            403,
-            'OWNER_ONLY_ACTION',
-            'Only the document owner can modify document permissions.'
+            404,
+            'PERMISSION_NOT_FOUND',
+            'Permission record not found or access denied.'
           ),
         };
       }
@@ -449,7 +449,11 @@ export async function revokePermission(input: {
       if (!existing) {
         return {
           kind: 'error',
-          error: new AppError(404, 'PERMISSION_NOT_FOUND', 'Permission record not found.'),
+          error: new AppError(
+            404,
+            'PERMISSION_NOT_FOUND',
+            'Permission record not found or access denied.'
+          ),
         };
       }
 
@@ -474,9 +478,9 @@ export async function revokePermission(input: {
         return {
           kind: 'error',
           error: new AppError(
-            403,
-            'OWNER_ONLY_ACTION',
-            'Only the document owner can revoke access.'
+            404,
+            'PERMISSION_NOT_FOUND',
+            'Permission record not found or access denied.'
           ),
         };
       }

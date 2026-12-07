@@ -8,7 +8,7 @@ import {
   uploadDocument,
 } from '../services/document.service.js';
 import { AppError } from '../utils/errors.js';
-import { sanitizeContentDispositionFilename } from '../utils/fileValidation.js';
+import { buildContentDispositionHeader } from '../utils/fileValidation.js';
 import {
   assertValidUuid,
   documentDescriptionSchema,
@@ -81,15 +81,15 @@ export async function viewDocumentController(
     const idempotencyKey = req.get('idempotency-key') || undefined;
     const file = await getDocumentForView(documentId, req.auth!.user.id, idempotencyKey);
 
-    const safeFilename = sanitizeContentDispositionFilename(file.originalName);
     res.setHeader('Content-Type', file.mimeType);
     res.setHeader('Content-Length', String(file.sizeBytes));
-    res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
+    res.setHeader('Content-Disposition', buildContentDispositionHeader('inline', file.originalName));
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox; frame-ancestors 'none'");
     res.status(200).send(file.buffer);
   } catch (err) {
     next(err);
@@ -110,14 +110,18 @@ export async function downloadDocumentController(
       idempotencyKey
     );
 
-    const safeFilename = sanitizeContentDispositionFilename(file.originalName);
     res.setHeader('Content-Type', file.mimeType);
     res.setHeader('Content-Length', String(file.sizeBytes));
-    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+    res.setHeader(
+      'Content-Disposition',
+      buildContentDispositionHeader('attachment', file.originalName)
+    );
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox; frame-ancestors 'none'");
     res.status(200).send(file.buffer);
   } catch (err) {
     next(err);

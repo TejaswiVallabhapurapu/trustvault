@@ -3,17 +3,30 @@ import cors from 'cors';
 import express from 'express';
 import { env } from './config/env.js';
 import { errorHandler } from './middleware/error.middleware.js';
-import { apiRateLimiter } from './middleware/rateLimit.middleware.js';
+import {
+  apiRateLimiter,
+  createApiRateLimiter,
+  createAuthRateLimiter,
+} from './middleware/rateLimit.middleware.js';
 import { securityHeaders } from './middleware/securityHeaders.middleware.js';
 import { auditRouter } from './routes/audit.routes.js';
-import { authRouter } from './routes/auth.routes.js';
+import { authRouter, createAuthRouter } from './routes/auth.routes.js';
 import { documentRouter } from './routes/document.routes.js';
 import { permissionRouter } from './routes/permission.routes.js';
 
-export function createApiApp(): express.Express {
+export interface CreateApiAppOptions {
+  trustProxy?: boolean | number | string;
+  enableRateLimitInTest?: boolean;
+  apiRateLimitMax?: number;
+  authRateLimitMax?: number;
+}
+
+export function createApiApp(options: CreateApiAppOptions = {}): express.Express {
   const app = express();
 
-  app.set('trust proxy', 1);
+  const resolvedTrustProxy =
+    options.trustProxy !== undefined ? options.trustProxy : env.trustProxy;
+  app.set('trust proxy', resolvedTrustProxy);
   app.disable('x-powered-by');
 
   app.use(securityHeaders);
@@ -65,13 +78,32 @@ export function createApiApp(): express.Express {
 
   app.use(cookieParser());
   app.use(express.json({ limit: '1mb' }));
-  app.use('/api', apiRateLimiter);
+
+  const activeApiLimiter =
+    options.enableRateLimitInTest || options.apiRateLimitMax !== undefined
+      ? createApiRateLimiter({
+          max: options.apiRateLimitMax,
+          skipInTest: !options.enableRateLimitInTest,
+        })
+      : apiRateLimiter;
+
+  const activeAuthRouter =
+    options.enableRateLimitInTest || options.authRateLimitMax !== undefined
+      ? createAuthRouter(
+          createAuthRateLimiter({
+            max: options.authRateLimitMax,
+            skipInTest: !options.enableRateLimitInTest,
+          })
+        )
+      : authRouter;
+
+  app.use('/api', activeApiLimiter);
 
   app.get('/api/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });
   });
 
-  app.use('/api/auth', authRouter);
+  app.use('/api/auth', activeAuthRouter);
   app.use('/api/documents', documentRouter);
   app.use('/api/permissions', permissionRouter);
   app.use('/api/audit-logs', auditRouter);

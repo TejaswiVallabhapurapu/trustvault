@@ -32,18 +32,50 @@ export function errorHandler(
   }
 
   if (err instanceof multer.MulterError) {
-    if (err.code === 'LIMIT_FILE_SIZE') {
-      res.status(413).json({
-        error: 'Uploaded file exceeds the maximum allowed size limit (10 MB).',
-        code: 'FILE_TOO_LARGE',
-      });
-      return;
+    switch (err.code) {
+      case 'LIMIT_FILE_SIZE':
+        res.status(413).json({
+          error: 'Uploaded file exceeds the maximum allowed size limit (10 MB).',
+          code: 'FILE_TOO_LARGE',
+        });
+        return;
+      case 'LIMIT_FILE_COUNT':
+        res.status(400).json({
+          error: 'Only one document file may be uploaded per request.',
+          code: 'TOO_MANY_FILES',
+        });
+        return;
+      case 'LIMIT_FIELD_COUNT':
+        res.status(400).json({
+          error: 'Upload request contains too many form fields.',
+          code: 'TOO_MANY_FIELDS',
+        });
+        return;
+      case 'LIMIT_FIELD_VALUE':
+        res.status(413).json({
+          error: 'A form field in the upload request exceeds the maximum allowed size.',
+          code: 'FIELD_TOO_LARGE',
+        });
+        return;
+      case 'LIMIT_PART_COUNT':
+        res.status(400).json({
+          error: 'Upload request contains too many multipart parts.',
+          code: 'TOO_MANY_PARTS',
+        });
+        return;
+      case 'LIMIT_UNEXPECTED_FILE':
+        res.status(400).json({
+          error: 'Unexpected file field in upload request.',
+          code: 'UNEXPECTED_FILE_FIELD',
+        });
+        return;
+      default:
+        res.status(400).json({
+          error: 'Upload request could not be processed.',
+          code: 'UPLOAD_ERROR',
+        });
+        return;
     }
-    res.status(400).json({
-      error: `Upload failed: ${err.message}`,
-      code: 'UPLOAD_ERROR',
-    });
-    return;
   }
 
   if (err instanceof Error && err.message.startsWith('INVALID_UUID:')) {
