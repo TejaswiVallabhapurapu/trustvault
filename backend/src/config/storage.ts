@@ -66,15 +66,6 @@ export async function writePrivateFile(
   return { storageName, sha256Checksum };
 }
 
-export async function readPrivateFile(storageName: string): Promise<Buffer> {
-  const targetPath = resolveSafeStoragePath(storageName);
-  try {
-    return await fs.promises.readFile(targetPath);
-  } catch {
-    throw new AppError(404, 'FILE_MISSING', 'Stored document content could not be retrieved.');
-  }
-}
-
 /**
  * Reads a private file from disk and verifies its SHA-256 digest before returning any bytes.
  * Never leaks internal storage paths or unverified file contents on error.

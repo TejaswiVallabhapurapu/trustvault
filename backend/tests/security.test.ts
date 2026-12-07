@@ -848,4 +848,310 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
     const chainResult = await verifyAuditChain();
     expect(chainResult.valid).toBe(true);
   });
+
+  it('20. Audit-log confidentiality redacts target filename, UUID, and recipient PII for unauthorized non-owners before and after deletion', async () => {
+    const secretFilename = 'confidential-acquisition-plan.txt';
+    const uploadRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from('Top secret M&A strategy'), {
+        filename: secretFilename,
+        contentType: 'text/plain',
+      })
+      .expect(201);
+
+    const docId = uploadRes.body.document.id;
+
+    const shareRes = await alice.agent
+      .post(`/api/documents/${docId}/share`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .send({ recipientEmail: bob.user.email, permission: 'VIEW' })
+      .expect(201);
+
+    const permissionId = shareRes.body.permission.id;
+
+    // Charlie (unauthorized outsider) probes Alice's private document and Bob's permission
+    await charlie.agent.get(`/api/documents/${docId}`).expect(404);
+    await charlie.agent.get(`/api/documents/${docId}/view`).expect(404);
+    await charlie.agent.get(`/api/documents/${docId}/download`).expect(404);
+    await charlie.agent
+      .delete(`/api/documents/${docId}`)
+      .set('X-CSRF-Token', charlie.csrfToken)
+      .expect(403);
+    await charlie.agent
+      .delete(`/api/permissions/${permissionId}`)
+      .set('X-CSRF-Token', charlie.csrfToken)
+      .expect(403);
+
+    const verifyCharlieRedacted = async () => {
+      // Unfiltered audit logs must never leak Alice's filename, documentId, or Bob's email
+      const charlieAllRes = await charlie.agent.get('/api/audit-logs').expect(200);
+      expect(JSON.stringify(charlieAllRes.body)).not.toContain(secretFilename);
+      expect(JSON.stringify(charlieAllRes.body)).not.toContain(bob.user.email);
+
+      const charlieUnauth = (
+        charlieAllRes.body.logs as Array<{
+          eventType: string;
+          documentId: string | null;
+          documentName: string | null;
+          recipientId: string | null;
+          recipient: unknown;
+          metadata: Record<string, unknown>;
+        }>
+      ).filter((l) => l.eventType === 'UNAUTHORIZED_ACCESS');
+
+      expect(charlieUnauth.length).toBeGreaterThanOrEqual(5);
+      for (const entry of charlieUnauth) {
+        expect(entry.documentId).toBeNull();
+        expect(entry.documentName).toBeNull();
+        expect(entry.metadata.originalName).toBeUndefined();
+        expect(entry.recipientId).toBeNull();
+        expect(entry.recipient).toBeNull();
+      }
+
+      // Filtering by Alice's documentId must return empty list (no existence oracle)
+      const charlieFilteredRes = await charlie.agent
+        .get(`/api/audit-logs?documentId=${docId}`)
+        .expect(200);
+      expect(charlieFilteredRes.body.logs).toEqual([]);
+    };
+
+    const verifyAliceFullVisibility = async (expectDeleted: boolean) => {
+      const aliceLogsRes = await alice.agent
+        .get(`/api/audit-logs?documentId=${docId}`)
+        .expect(200);
+      const aliceLogs = aliceLogsRes.body.logs as Array<{
+        eventType: string;
+        documentId: string | null;
+        documentName: string | null;
+        metadata: Record<string, unknown>;
+      }>;
+
+      const unauthForAlice = aliceLogs.filter((l) => l.eventType === 'UNAUTHORIZED_ACCESS');
+      expect(unauthForAlice.length).toBeGreaterThanOrEqual(5);
+      for (const entry of unauthForAlice) {
+        expect(entry.documentId).toBe(docId);
+        expect(entry.documentName).toBe(secretFilename);
+        expect(entry.metadata.originalName).toBe(secretFilename);
+      }
+      if (expectDeleted) {
+        expect(aliceLogs.some((l) => l.eventType === 'DOCUMENT_DELETE')).toBe(true);
+      }
+    };
+
+    // Verify before deletion
+    await verifyCharlieRedacted();
+    await verifyAliceFullVisibility(false);
+
+    // Underlying database rows must remain complete and unmutated
+    const rawDbLogs = await prisma.auditLog.findMany({
+      where: { documentId: docId, actorId: charlie.user.id, eventType: 'UNAUTHORIZED_ACCESS' },
+    });
+    expect(rawDbLogs.length).toBeGreaterThanOrEqual(5);
+    expect(rawDbLogs.every((row) => row.documentOwnerId === alice.user.id)).toBe(true);
+
+    // Alice deletes the document; repeat both Charlie and Alice checks
+    await alice.agent
+      .delete(`/api/documents/${docId}`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .expect(200);
+
+    await verifyCharlieRedacted();
+    await verifyAliceFullVisibility(true);
+
+    const chainResult = await verifyAuditChain();
+    expect(chainResult.valid).toBe(true);
+  });
+
+  it('21. Unreadable storage file returns safe 500 error without leaking paths or contents and records FILE_INTEGRITY_FAILURE', async () => {
+    const secretPayload = 'Unreadable file test content';
+    const uploadRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from(secretPayload), {
+        filename: 'unreadable-doc.txt',
+        contentType: 'text/plain',
+      })
+      .expect(201);
+
+    const docId = uploadRes.body.document.id;
+    const dbDoc = await prisma.document.findUniqueOrThrow({ where: { id: docId } });
+    const storedPath = resolveSafeStoragePath(dbDoc.storageName);
+
+    // Replace file with a directory of the same name to trigger a reliable non-ENOENT EISDIR read error
+    fs.unlinkSync(storedPath);
+    fs.mkdirSync(storedPath);
+
+    try {
+      const viewRes = await alice.agent.get(`/api/documents/${docId}/view`).expect(500);
+      expect(viewRes.body.code).toBe('DOCUMENT_STORAGE_UNAVAILABLE');
+      expect(JSON.stringify(viewRes.body)).not.toContain(dbDoc.storageName);
+      expect(JSON.stringify(viewRes.body)).not.toContain(testStorageDir);
+      expect(JSON.stringify(viewRes.body)).not.toContain(secretPayload);
+
+      const dlRes = await alice.agent.get(`/api/documents/${docId}/download`).expect(500);
+      expect(dlRes.body.code).toBe('DOCUMENT_STORAGE_UNAVAILABLE');
+      expect(JSON.stringify(dlRes.body)).not.toContain(dbDoc.storageName);
+      expect(JSON.stringify(dlRes.body)).not.toContain(testStorageDir);
+      expect(JSON.stringify(dlRes.body)).not.toContain(secretPayload);
+
+      const failureLogs = await prisma.auditLog.findMany({
+        where: { documentId: docId, eventType: 'FILE_INTEGRITY_FAILURE' },
+      });
+      expect(failureLogs).toHaveLength(2);
+      for (const entry of failureLogs) {
+        const meta = JSON.parse(entry.metadata) as { reason?: string };
+        expect(meta.reason).toBe('STORAGE_FILE_UNREADABLE');
+      }
+    } finally {
+      fs.rmSync(storedPath, { recursive: true, force: true });
+    }
+
+    const chainResult = await verifyAuditChain();
+    expect(chainResult.valid).toBe(true);
+  });
+
+  it('22. Repeated unauthorized updatePermission, revokePermission, and deleteDocument retries with same Idempotency-Key do not duplicate audit entries', async () => {
+    const uploadRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from('Idempotent unauthorized target'), {
+        filename: 'unauth-idem-all.txt',
+        contentType: 'text/plain',
+      })
+      .expect(201);
+
+    const docId = uploadRes.body.document.id;
+
+    const shareRes = await alice.agent
+      .post(`/api/documents/${docId}/share`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .send({ recipientEmail: bob.user.email, permission: 'VIEW' })
+      .expect(201);
+
+    const permissionId = shareRes.body.permission.id;
+
+    // Repeated unauthorized updatePermission
+    const updateKey = 'unauth-update-idem-001';
+    for (let i = 0; i < 2; i++) {
+      await bob.agent
+        .patch(`/api/permissions/${permissionId}`)
+        .set('X-CSRF-Token', bob.csrfToken)
+        .set('Idempotency-Key', updateKey)
+        .send({ permission: 'DOWNLOAD' })
+        .expect(403);
+    }
+
+    // Repeated unauthorized revokePermission
+    const revokeKey = 'unauth-revoke-idem-001';
+    for (let i = 0; i < 2; i++) {
+      await charlie.agent
+        .delete(`/api/permissions/${permissionId}`)
+        .set('X-CSRF-Token', charlie.csrfToken)
+        .set('Idempotency-Key', revokeKey)
+        .expect(403);
+    }
+
+    // Repeated unauthorized deleteDocument
+    const deleteKey = 'unauth-delete-idem-001';
+    for (let i = 0; i < 2; i++) {
+      await charlie.agent
+        .delete(`/api/documents/${docId}`)
+        .set('X-CSRF-Token', charlie.csrfToken)
+        .set('Idempotency-Key', deleteKey)
+        .expect(403);
+    }
+
+    // Verify document and permission remain untouched
+    const dbDoc = await prisma.document.findUnique({ where: { id: docId } });
+    expect(dbDoc).not.toBeNull();
+    const dbPerm = await prisma.documentPermission.findUnique({ where: { id: permissionId } });
+    expect(dbPerm?.permission).toBe('VIEW');
+    expect(dbPerm?.revokedAt).toBeNull();
+
+    // Verify exactly 1 UNAUTHORIZED_ACCESS entry per retried action
+    const unauthLogs = await prisma.auditLog.findMany({
+      where: { documentId: docId, eventType: 'UNAUTHORIZED_ACCESS' },
+    });
+    const actions = unauthLogs.map(
+      (entry) => (JSON.parse(entry.metadata) as { action?: string }).action
+    );
+    expect(actions.filter((a) => a === 'UPDATE_PERMISSION')).toHaveLength(1);
+    expect(actions.filter((a) => a === 'REVOKE_PERMISSION')).toHaveLength(1);
+    expect(actions.filter((a) => a === 'DELETE_DOCUMENT')).toHaveLength(1);
+
+    const chainResult = await verifyAuditChain();
+    expect(chainResult.valid).toBe(true);
+  });
+
+  it('23. Out-of-band tampering of AuditLog.documentOwnerId is detected by verifyAuditChain()', async () => {
+    const targetEntry = await prisma.auditLog.findFirst({
+      where: {
+        eventType: 'DOCUMENT_UPLOAD',
+        documentOwnerId: alice.user.id,
+      },
+      orderBy: { sequence: 'desc' },
+    });
+    expect(targetEntry).not.toBeNull();
+
+    const beforeCheck = await verifyAuditChain();
+    expect(beforeCheck.valid).toBe(true);
+
+    // Confirm trigger blocks direct documentOwnerId UPDATE first
+    await expect(
+      prisma.$executeRawUnsafe(
+        `UPDATE "AuditLog" SET documentOwnerId = ? WHERE id = ?`,
+        bob.user.id,
+        targetEntry!.id
+      )
+    ).rejects.toThrow(/AuditLog is append-only/i);
+
+    // Simulate out-of-band DBA tampering of documentOwnerId (to another user and to NULL)
+    await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "AuditLog_prevent_update";`);
+    try {
+      await prisma.$executeRawUnsafe(
+        `UPDATE "AuditLog" SET documentOwnerId = ? WHERE id = ?`,
+        bob.user.id,
+        targetEntry!.id
+      );
+
+      const swappedOwnerCheck = await verifyAuditChain();
+      expect(swappedOwnerCheck.valid).toBe(false);
+      expect(swappedOwnerCheck.firstInvalidSequence).toBe(targetEntry!.sequence);
+      expect(swappedOwnerCheck.reason).toContain('Tampered payload');
+
+      await prisma.$executeRawUnsafe(
+        `UPDATE "AuditLog" SET documentOwnerId = NULL WHERE id = ?`,
+        targetEntry!.id
+      );
+
+      const nullOwnerCheck = await verifyAuditChain();
+      expect(nullOwnerCheck.valid).toBe(false);
+      expect(nullOwnerCheck.firstInvalidSequence).toBe(targetEntry!.sequence);
+      expect(nullOwnerCheck.reason).toContain('Tampered payload');
+
+      // Restore original documentOwnerId safely
+      await prisma.$executeRawUnsafe(
+        `UPDATE "AuditLog" SET documentOwnerId = ? WHERE id = ?`,
+        targetEntry!.documentOwnerId,
+        targetEntry!.id
+      );
+    } finally {
+      for (const triggerSql of AUDIT_IMMUTABILITY_TRIGGER_STATEMENTS) {
+        await prisma.$executeRawUnsafe(triggerSql);
+      }
+    }
+
+    const restoredCheck = await verifyAuditChain();
+    expect(restoredCheck.valid).toBe(true);
+
+    // Confirm trigger is active again after restoration
+    await expect(
+      prisma.$executeRawUnsafe(
+        `UPDATE "AuditLog" SET documentOwnerId = ? WHERE id = ?`,
+        charlie.user.id,
+        targetEntry!.id
+      )
+    ).rejects.toThrow(/AuditLog is append-only/i);
+  });
 });

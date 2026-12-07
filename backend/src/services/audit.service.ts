@@ -213,21 +213,40 @@ export async function listUserAuditLogs(
     select: { id: true, originalName: true },
   });
   const ownedDocIds = ownedDocs.map((d) => d.id);
+  const ownedDocIdSet = new Set(ownedDocIds);
 
-  const whereClause: Prisma.AuditLogWhereInput = {
-    OR: [
-      { actorId: userId },
-      { recipientId: userId },
-      { documentOwnerId: userId },
-      ...(ownedDocIds.length > 0 ? [{ documentId: { in: ownedDocIds } }] : []),
-    ],
-  };
+  const ownerScopeConditions: Prisma.AuditLogWhereInput[] = [
+    { documentOwnerId: userId },
+    ...(ownedDocIds.length > 0 ? [{ documentId: { in: ownedDocIds } }] : []),
+  ];
+
+  // When filtering by documentId, never allow non-owners to match UNAUTHORIZED_ACCESS
+  // entries by target documentId (prevents UUID existence probing via filter).
+  const whereClause: Prisma.AuditLogWhereInput = options.documentId
+    ? {
+        documentId: options.documentId,
+        OR: [
+          ...ownerScopeConditions,
+          {
+            actorId: userId,
+            eventType: { not: AuditEventType.UNAUTHORIZED_ACCESS },
+          },
+          {
+            recipientId: userId,
+            eventType: { not: AuditEventType.UNAUTHORIZED_ACCESS },
+          },
+        ],
+      }
+    : {
+        OR: [
+          { actorId: userId },
+          { recipientId: userId },
+          ...ownerScopeConditions,
+        ],
+      };
 
   if (options.eventType) {
     whereClause.eventType = options.eventType;
-  }
-  if (options.documentId) {
-    whereClause.documentId = options.documentId;
   }
 
   const logs = await prisma.auditLog.findMany({
@@ -236,12 +255,26 @@ export async function listUserAuditLogs(
     take: Math.min(options.limit ?? 100, 250),
   });
 
+  const isOwnedByRequester = (log: {
+    documentOwnerId: string | null;
+    documentId: string | null;
+  }) =>
+    log.documentOwnerId === userId ||
+    (log.documentId !== null && ownedDocIdSet.has(log.documentId));
+
   const userIds = new Set<string>();
   const docIds = new Set<string>();
   for (const log of logs) {
+    const shouldRedactUnauthorized =
+      log.eventType === AuditEventType.UNAUTHORIZED_ACCESS && !isOwnedByRequester(log);
+
     if (log.actorId) userIds.add(log.actorId);
-    if (log.recipientId) userIds.add(log.recipientId);
-    if (log.documentId) docIds.add(log.documentId);
+    if (log.recipientId && (!shouldRedactUnauthorized || log.recipientId === userId)) {
+      userIds.add(log.recipientId);
+    }
+    if (log.documentId && !shouldRedactUnauthorized) {
+      docIds.add(log.documentId);
+    }
   }
 
   const [users, docs] = await Promise.all([
@@ -270,7 +303,36 @@ export async function listUserAuditLogs(
       parsedMeta = {};
     }
 
+    const isOwner = isOwnedByRequester(log);
+    const shouldRedactUnauthorized =
+      log.eventType === AuditEventType.UNAUTHORIZED_ACCESS && !isOwner;
+
     const actor = log.actorId ? userMap.get(log.actorId) ?? null : null;
+
+    if (shouldRedactUnauthorized) {
+      const redactedMeta = { ...parsedMeta };
+      delete redactedMeta.originalName;
+
+      const visibleRecipientId = log.recipientId === userId ? log.recipientId : null;
+      const visibleRecipient = visibleRecipientId ? userMap.get(visibleRecipientId) ?? null : null;
+
+      return {
+        id: log.id,
+        sequence: log.sequence,
+        eventType: log.eventType,
+        actorId: log.actorId,
+        actor,
+        recipientId: visibleRecipientId,
+        recipient: visibleRecipient,
+        documentId: null,
+        documentName: null,
+        metadata: redactedMeta,
+        previousHash: log.previousHash,
+        currentHash: log.currentHash,
+        createdAt: log.createdAt.toISOString(),
+      };
+    }
+
     const recipient = log.recipientId ? userMap.get(log.recipientId) ?? null : null;
     const doc = log.documentId ? docMap.get(log.documentId) ?? null : null;
 
