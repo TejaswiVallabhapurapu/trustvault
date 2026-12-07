@@ -55,7 +55,7 @@ const BOOTSTRAP_STATEMENTS: readonly string[] = [
     "documentId" TEXT NOT NULL,
     "ownerId" TEXT NOT NULL,
     "recipientId" TEXT NOT NULL,
-    "permission" TEXT NOT NULL,
+    "permission" TEXT NOT NULL CHECK ("permission" IN ('VIEW', 'DOWNLOAD')),
     "grantedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL,
     "revokedAt" DATETIME,
@@ -70,6 +70,7 @@ const BOOTSTRAP_STATEMENTS: readonly string[] = [
     "actorId" TEXT,
     "eventType" TEXT NOT NULL,
     "documentId" TEXT,
+    "documentOwnerId" TEXT,
     "recipientId" TEXT,
     "metadata" TEXT NOT NULL,
     "previousHash" TEXT NOT NULL,
@@ -102,6 +103,7 @@ const BOOTSTRAP_STATEMENTS: readonly string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS "AuditLog_idempotencyKey_key" ON "AuditLog"("idempotencyKey");`,
   `CREATE INDEX IF NOT EXISTS "AuditLog_actorId_idx" ON "AuditLog"("actorId");`,
   `CREATE INDEX IF NOT EXISTS "AuditLog_documentId_idx" ON "AuditLog"("documentId");`,
+  `CREATE INDEX IF NOT EXISTS "AuditLog_documentOwnerId_idx" ON "AuditLog"("documentOwnerId");`,
   `CREATE INDEX IF NOT EXISTS "AuditLog_recipientId_idx" ON "AuditLog"("recipientId");`,
   `CREATE INDEX IF NOT EXISTS "AuditLog_eventType_idx" ON "AuditLog"("eventType");`,
   `CREATE INDEX IF NOT EXISTS "AuditLog_createdAt_idx" ON "AuditLog"("createdAt");`,
@@ -111,16 +113,31 @@ const BOOTSTRAP_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS "IdempotencyRecord_createdAt_idx" ON "IdempotencyRecord"("createdAt");`,
 ];
 
+export const AUDIT_IMMUTABILITY_TRIGGER_STATEMENTS: readonly string[] = [
+  `CREATE TRIGGER IF NOT EXISTS "AuditLog_prevent_update"
+   BEFORE UPDATE ON "AuditLog"
+   BEGIN
+     SELECT RAISE(ABORT, 'AuditLog is append-only: UPDATE operations are prohibited');
+   END;`,
+  `CREATE TRIGGER IF NOT EXISTS "AuditLog_prevent_delete"
+   BEFORE DELETE ON "AuditLog"
+   BEGIN
+     SELECT RAISE(ABORT, 'AuditLog is append-only: DELETE operations are prohibited');
+   END;`,
+];
+
 async function ensureSchemaInitialized(): Promise<void> {
   const existing = await prisma.$queryRawUnsafe<Array<{ name: string }>>(
     `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'User';`
   );
-  if (existing.length > 0) {
-    return;
+  if (existing.length === 0) {
+    for (const statement of BOOTSTRAP_STATEMENTS) {
+      await prisma.$executeRawUnsafe(statement);
+    }
   }
 
-  for (const statement of BOOTSTRAP_STATEMENTS) {
-    await prisma.$executeRawUnsafe(statement);
+  for (const triggerSql of AUDIT_IMMUTABILITY_TRIGGER_STATEMENTS) {
+    await prisma.$executeRawUnsafe(triggerSql);
   }
 }
 

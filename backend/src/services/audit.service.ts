@@ -18,12 +18,14 @@ export enum AuditEventType {
   ACCESS_REVOKE = 'ACCESS_REVOKE',
   DOCUMENT_DELETE = 'DOCUMENT_DELETE',
   UNAUTHORIZED_ACCESS = 'UNAUTHORIZED_ACCESS',
+  FILE_INTEGRITY_FAILURE = 'FILE_INTEGRITY_FAILURE',
 }
 
 export interface AppendAuditParams {
   actorId?: string | null;
   eventType: AuditEventType;
   documentId?: string | null;
+  documentOwnerId?: string | null;
   recipientId?: string | null;
   metadata?: Record<string, unknown>;
   idempotencyKey?: string | null;
@@ -79,6 +81,7 @@ export async function appendAuditLogTx(
   const metadataStr = canonicalJson(params.metadata ?? {});
   const actorId = params.actorId ?? null;
   const documentId = params.documentId ?? null;
+  const documentOwnerId = params.documentOwnerId ?? null;
   const recipientId = params.recipientId ?? null;
 
   const currentHash = computeAuditHash({
@@ -87,6 +90,7 @@ export async function appendAuditLogTx(
     actorId,
     eventType: params.eventType,
     documentId,
+    documentOwnerId,
     recipientId,
     metadata: metadataStr,
     createdAt: createdAt.toISOString(),
@@ -101,6 +105,7 @@ export async function appendAuditLogTx(
       actorId,
       eventType: params.eventType,
       documentId,
+      documentOwnerId,
       recipientId,
       metadata: metadataStr,
       previousHash,
@@ -169,6 +174,7 @@ export async function verifyAuditChain(): Promise<AuditChainVerificationResult> 
       actorId: entry.actorId,
       eventType: entry.eventType,
       documentId: entry.documentId,
+      documentOwnerId: entry.documentOwnerId,
       recipientId: entry.recipientId,
       metadata: entry.metadata,
       createdAt: entry.createdAt.toISOString(),
@@ -212,6 +218,7 @@ export async function listUserAuditLogs(
     OR: [
       { actorId: userId },
       { recipientId: userId },
+      { documentOwnerId: userId },
       ...(ownedDocIds.length > 0 ? [{ documentId: { in: ownedDocIds } }] : []),
     ],
   };

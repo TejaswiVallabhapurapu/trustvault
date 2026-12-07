@@ -62,15 +62,25 @@ export async function shareDocument(input: {
     `DOCUMENT_SHARE:${input.documentId}:${normalizedEmail}`,
     input.idempotencyKey
   );
+  const unauthorizedScopedKey = buildScopedIdempotencyKey(
+    input.ownerId,
+    `UNAUTHORIZED_SHARE:${input.documentId}:${normalizedEmail}`,
+    input.idempotencyKey
+  );
 
-  return withAuditWriteLock(() =>
-    prisma.$transaction(async (tx) => {
+  type ShareOutcome =
+    | { kind: 'ok'; statusCode: number; body: { permission: ReturnType<typeof toPermissionDto> } }
+    | { kind: 'error'; error: AppError };
+
+  const outcome = await withAuditWriteLock(() =>
+    prisma.$transaction<ShareOutcome>(async (tx) => {
       if (scopedKey) {
         const replay = await tx.idempotencyRecord.findUnique({
           where: { key: scopedKey },
         });
         if (replay) {
           return {
+            kind: 'ok',
             statusCode: replay.statusCode,
             body: JSON.parse(replay.responseBody),
           };
@@ -82,7 +92,10 @@ export async function shareDocument(input: {
       });
 
       if (!document) {
-        throw new AppError(404, 'DOCUMENT_NOT_FOUND', 'Document not found or access denied.');
+        return {
+          kind: 'error',
+          error: new AppError(404, 'DOCUMENT_NOT_FOUND', 'Document not found or access denied.'),
+        };
       }
 
       if (document.ownerId !== input.ownerId) {
@@ -90,16 +103,22 @@ export async function shareDocument(input: {
           actorId: input.ownerId,
           eventType: AuditEventType.UNAUTHORIZED_ACCESS,
           documentId: document.id,
+          documentOwnerId: document.ownerId,
+          idempotencyKey: unauthorizedScopedKey,
           metadata: {
             action: 'SHARE_DOCUMENT',
+            originalName: document.originalName,
             reason: 'NON_OWNER_SHARE_BLOCKED',
           },
         });
-        throw new AppError(
-          403,
-          'OWNER_ONLY_ACTION',
-          'Only the document owner can share this document.'
-        );
+        return {
+          kind: 'error',
+          error: new AppError(
+            403,
+            'OWNER_ONLY_ACTION',
+            'Only the document owner can share this document.'
+          ),
+        };
       }
 
       const recipient = await tx.user.findUnique({
@@ -108,19 +127,25 @@ export async function shareDocument(input: {
       });
 
       if (!recipient) {
-        throw new AppError(
-          404,
-          'RECIPIENT_NOT_FOUND',
-          'No registered TrustVault user was found with that email address.'
-        );
+        return {
+          kind: 'error',
+          error: new AppError(
+            404,
+            'RECIPIENT_NOT_FOUND',
+            'No registered TrustVault user was found with that email address.'
+          ),
+        };
       }
 
       if (recipient.id === input.ownerId) {
-        throw new AppError(
-          400,
-          'CANNOT_SHARE_WITH_SELF',
-          'You already own this document and cannot share it with yourself.'
-        );
+        return {
+          kind: 'error',
+          error: new AppError(
+            400,
+            'CANNOT_SHARE_WITH_SELF',
+            'You already own this document and cannot share it with yourself.'
+          ),
+        };
       }
 
       const permissionRecord = await tx.documentPermission.upsert({
@@ -162,6 +187,7 @@ export async function shareDocument(input: {
         actorId: input.ownerId,
         eventType: AuditEventType.DOCUMENT_SHARE,
         documentId: document.id,
+        documentOwnerId: document.ownerId,
         recipientId: recipient.id,
         idempotencyKey: scopedKey,
         metadata: {
@@ -188,9 +214,15 @@ export async function shareDocument(input: {
         });
       }
 
-      return { statusCode: 201, body: responseBody };
+      return { kind: 'ok', statusCode: 201, body: responseBody };
     })
   );
+
+  if (outcome.kind === 'error') {
+    throw outcome.error;
+  }
+
+  return { statusCode: outcome.statusCode, body: outcome.body };
 }
 
 export async function updatePermission(input: {
@@ -204,15 +236,25 @@ export async function updatePermission(input: {
     `PERMISSION_UPDATE:${input.permissionId}`,
     input.idempotencyKey
   );
+  const unauthorizedScopedKey = buildScopedIdempotencyKey(
+    input.requesterId,
+    `UNAUTHORIZED_PERMISSION_UPDATE:${input.permissionId}`,
+    input.idempotencyKey
+  );
 
-  return withAuditWriteLock(() =>
-    prisma.$transaction(async (tx) => {
+  type UpdateOutcome =
+    | { kind: 'ok'; statusCode: number; body: { permission: ReturnType<typeof toPermissionDto> } }
+    | { kind: 'error'; error: AppError };
+
+  const outcome = await withAuditWriteLock(() =>
+    prisma.$transaction<UpdateOutcome>(async (tx) => {
       if (scopedKey) {
         const replay = await tx.idempotencyRecord.findUnique({
           where: { key: scopedKey },
         });
         if (replay) {
           return {
+            kind: 'ok',
             statusCode: replay.statusCode,
             body: JSON.parse(replay.responseBody),
           };
@@ -239,7 +281,10 @@ export async function updatePermission(input: {
       });
 
       if (!existing) {
-        throw new AppError(404, 'PERMISSION_NOT_FOUND', 'Permission record not found.');
+        return {
+          kind: 'error',
+          error: new AppError(404, 'PERMISSION_NOT_FOUND', 'Permission record not found.'),
+        };
       }
 
       if (
@@ -250,26 +295,35 @@ export async function updatePermission(input: {
           actorId: input.requesterId,
           eventType: AuditEventType.UNAUTHORIZED_ACCESS,
           documentId: existing.documentId,
+          documentOwnerId: existing.document.ownerId,
           recipientId: existing.recipientId,
+          idempotencyKey: unauthorizedScopedKey,
           metadata: {
             action: 'UPDATE_PERMISSION',
+            originalName: existing.document.originalName,
             permissionId: existing.id,
             reason: 'NON_OWNER_PERMISSION_MODIFY_BLOCKED',
           },
         });
-        throw new AppError(
-          403,
-          'OWNER_ONLY_ACTION',
-          'Only the document owner can modify document permissions.'
-        );
+        return {
+          kind: 'error',
+          error: new AppError(
+            403,
+            'OWNER_ONLY_ACTION',
+            'Only the document owner can modify document permissions.'
+          ),
+        };
       }
 
       if (existing.revokedAt !== null) {
-        throw new AppError(
-          400,
-          'PERMISSION_REVOKED',
-          'Cannot modify a revoked permission. Share the document again to restore access.'
-        );
+        return {
+          kind: 'error',
+          error: new AppError(
+            400,
+            'PERMISSION_REVOKED',
+            'Cannot modify a revoked permission. Share the document again to restore access.'
+          ),
+        };
       }
 
       const previousPermission = existing.permission;
@@ -296,6 +350,7 @@ export async function updatePermission(input: {
         actorId: input.requesterId,
         eventType: AuditEventType.PERMISSION_UPDATE,
         documentId: existing.documentId,
+        documentOwnerId: existing.document.ownerId,
         recipientId: existing.recipientId,
         idempotencyKey: scopedKey,
         metadata: {
@@ -322,9 +377,15 @@ export async function updatePermission(input: {
         });
       }
 
-      return { statusCode: 200, body: responseBody };
+      return { kind: 'ok', statusCode: 200, body: responseBody };
     })
   );
+
+  if (outcome.kind === 'error') {
+    throw outcome.error;
+  }
+
+  return { statusCode: outcome.statusCode, body: outcome.body };
 }
 
 export async function revokePermission(input: {
@@ -337,15 +398,29 @@ export async function revokePermission(input: {
     `ACCESS_REVOKE:${input.permissionId}`,
     input.idempotencyKey
   );
+  const unauthorizedScopedKey = buildScopedIdempotencyKey(
+    input.requesterId,
+    `UNAUTHORIZED_ACCESS_REVOKE:${input.permissionId}`,
+    input.idempotencyKey
+  );
 
-  return withAuditWriteLock(() =>
-    prisma.$transaction(async (tx) => {
+  type RevokeOutcome =
+    | {
+        kind: 'ok';
+        statusCode: number;
+        body: { revoked: boolean; permission: ReturnType<typeof toPermissionDto> };
+      }
+    | { kind: 'error'; error: AppError };
+
+  const outcome = await withAuditWriteLock(() =>
+    prisma.$transaction<RevokeOutcome>(async (tx) => {
       if (scopedKey) {
         const replay = await tx.idempotencyRecord.findUnique({
           where: { key: scopedKey },
         });
         if (replay) {
           return {
+            kind: 'ok',
             statusCode: replay.statusCode,
             body: JSON.parse(replay.responseBody),
           };
@@ -372,7 +447,10 @@ export async function revokePermission(input: {
       });
 
       if (!existing) {
-        throw new AppError(404, 'PERMISSION_NOT_FOUND', 'Permission record not found.');
+        return {
+          kind: 'error',
+          error: new AppError(404, 'PERMISSION_NOT_FOUND', 'Permission record not found.'),
+        };
       }
 
       if (
@@ -383,18 +461,24 @@ export async function revokePermission(input: {
           actorId: input.requesterId,
           eventType: AuditEventType.UNAUTHORIZED_ACCESS,
           documentId: existing.documentId,
+          documentOwnerId: existing.document.ownerId,
           recipientId: existing.recipientId,
+          idempotencyKey: unauthorizedScopedKey,
           metadata: {
             action: 'REVOKE_PERMISSION',
+            originalName: existing.document.originalName,
             permissionId: existing.id,
             reason: 'NON_OWNER_REVOKE_BLOCKED',
           },
         });
-        throw new AppError(
-          403,
-          'OWNER_ONLY_ACTION',
-          'Only the document owner can revoke access.'
-        );
+        return {
+          kind: 'error',
+          error: new AppError(
+            403,
+            'OWNER_ONLY_ACTION',
+            'Only the document owner can revoke access.'
+          ),
+        };
       }
 
       const revokedAt = existing.revokedAt ?? new Date();
@@ -424,6 +508,7 @@ export async function revokePermission(input: {
           actorId: input.requesterId,
           eventType: AuditEventType.ACCESS_REVOKE,
           documentId: existing.documentId,
+          documentOwnerId: existing.document.ownerId,
           recipientId: existing.recipientId,
           idempotencyKey: scopedKey,
           metadata: {
@@ -452,9 +537,15 @@ export async function revokePermission(input: {
         });
       }
 
-      return { statusCode: 200, body: responseBody };
+      return { kind: 'ok', statusCode: 200, body: responseBody };
     })
   );
+
+  if (outcome.kind === 'error') {
+    throw outcome.error;
+  }
+
+  return { statusCode: outcome.statusCode, body: outcome.body };
 }
 
 export async function listSharedWithMe(userId: string) {
@@ -511,7 +602,7 @@ export async function listSharedByMe(userId: string) {
 export async function listPermissionsForDocument(documentId: string, requesterId: string) {
   const doc = await prisma.document.findUnique({
     where: { id: documentId },
-    select: { id: true, ownerId: true },
+    select: { id: true, ownerId: true, originalName: true },
   });
 
   if (!doc || doc.ownerId !== requesterId) {
@@ -519,9 +610,11 @@ export async function listPermissionsForDocument(documentId: string, requesterId
       actorId: requesterId,
       eventType: AuditEventType.UNAUTHORIZED_ACCESS,
       documentId: doc?.id ?? null,
+      documentOwnerId: doc?.ownerId ?? null,
       metadata: {
         action: 'LIST_DOCUMENT_PERMISSIONS',
         requestedId: documentId,
+        ...(doc ? { originalName: doc.originalName } : {}),
       },
     });
     throw new AppError(404, 'DOCUMENT_NOT_FOUND', 'Document not found or access denied.');

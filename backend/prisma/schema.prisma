@@ -66,7 +66,7 @@ model DocumentPermission {
   documentId  String
   ownerId     String
   recipientId String
-  permission  String    // Enforced in application & validation as "VIEW" | "DOWNLOAD"
+  permission  String    // Enforced by SQLite CHECK constraint ("VIEW" | "DOWNLOAD") and Zod validation
   grantedAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   revokedAt   DateTime?
@@ -82,20 +82,22 @@ model DocumentPermission {
 }
 
 model AuditLog {
-  id             String   @id @default(uuid())
-  sequence       Int      @unique
-  idempotencyKey String?  @unique
-  actorId        String?
-  eventType      String
-  documentId     String?
-  recipientId    String?
-  metadata       String   // Canonical JSON string
-  previousHash   String
-  currentHash    String
-  createdAt      DateTime @default(now())
+  id              String   @id @default(uuid())
+  sequence        Int      @unique
+  idempotencyKey  String?  @unique
+  actorId         String?
+  eventType       String
+  documentId      String?
+  documentOwnerId String?
+  recipientId     String?
+  metadata        String   // Canonical JSON string
+  previousHash    String
+  currentHash     String
+  createdAt       DateTime @default(now())
 
   @@index([actorId])
   @@index([documentId])
+  @@index([documentOwnerId])
   @@index([recipientId])
   @@index([eventType])
   @@index([createdAt])

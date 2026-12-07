@@ -25,7 +25,9 @@ execSync(
 );
 
 const { createApiApp } = await import('../src/app.js');
-const { prisma, initDatabasePragmas } = await import('../src/config/prisma.js');
+const { prisma, initDatabasePragmas, AUDIT_IMMUTABILITY_TRIGGER_STATEMENTS } = await import(
+  '../src/config/prisma.js'
+);
 const { resolveSafeStoragePath } = await import('../src/config/storage.js');
 const { verifyAuditChain } = await import('../src/services/audit.service.js');
 
@@ -482,29 +484,46 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
     expect(initialVerifyRes.body.verification.valid).toBe(true);
     expect(initialVerifyRes.body.verification.totalEvents).toBeGreaterThan(5);
 
-    // Pick a middle audit entry and tamper directly with SQLite (simulating unauthorized DB edit)
+    // Pick a middle audit entry
     const targetEntry = await prisma.auditLog.findFirst({
       where: { sequence: 2 },
     });
     expect(targetEntry).not.toBeNull();
 
+    // First confirm SQLite trigger actively blocks direct UPDATE
+    await expect(
+      prisma.$executeRawUnsafe(
+        `UPDATE AuditLog SET metadata = '{"tampered":true}' WHERE id = ?`,
+        targetEntry!.id
+      )
+    ).rejects.toThrow(/AuditLog is append-only/i);
+
+    // Simulate an out-of-band DBA/file-level tamper that bypasses DB triggers,
+    // proving hash-chain verification still catches the payload modification
     const originalMetadata = targetEntry!.metadata;
-    await prisma.$executeRawUnsafe(
-      `UPDATE AuditLog SET metadata = '{"tampered":true}' WHERE id = ?`,
-      targetEntry!.id
-    );
+    await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "AuditLog_prevent_update";`);
+    try {
+      await prisma.$executeRawUnsafe(
+        `UPDATE AuditLog SET metadata = '{"tampered":true}' WHERE id = ?`,
+        targetEntry!.id
+      );
 
-    const tamperedVerifyRes = await alice.agent.get('/api/audit-logs/verify').expect(200);
-    expect(tamperedVerifyRes.body.verification.valid).toBe(false);
-    expect(tamperedVerifyRes.body.verification.firstInvalidSequence).toBe(2);
-    expect(tamperedVerifyRes.body.verification.reason).toContain('Tampered payload');
+      const tamperedVerifyRes = await alice.agent.get('/api/audit-logs/verify').expect(200);
+      expect(tamperedVerifyRes.body.verification.valid).toBe(false);
+      expect(tamperedVerifyRes.body.verification.firstInvalidSequence).toBe(2);
+      expect(tamperedVerifyRes.body.verification.reason).toContain('Tampered payload');
 
-    // Restore original metadata and verify chain returns to valid
-    await prisma.$executeRawUnsafe(
-      `UPDATE AuditLog SET metadata = ? WHERE id = ?`,
-      originalMetadata,
-      targetEntry!.id
-    );
+      // Restore original metadata
+      await prisma.$executeRawUnsafe(
+        `UPDATE AuditLog SET metadata = ? WHERE id = ?`,
+        originalMetadata,
+        targetEntry!.id
+      );
+    } finally {
+      for (const triggerSql of AUDIT_IMMUTABILITY_TRIGGER_STATEMENTS) {
+        await prisma.$executeRawUnsafe(triggerSql);
+      }
+    }
 
     const restoredCheck = await verifyAuditChain();
     expect(restoredCheck.valid).toBe(true);
@@ -520,5 +539,313 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
       .expect(403);
 
     expect(res.body.code).toBe('INVALID_CSRF_TOKEN');
+  });
+
+  // --- Phase 1 Security Verification Tests ---
+
+  it('16. Unauthorized share, permission update, revoke, and delete persist UNAUTHORIZED_ACCESS logs without modifying records or breaking chain', async () => {
+    const uploadRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from('Phase 1 audit persistence target'), {
+        filename: 'audit-persist.txt',
+        contentType: 'text/plain',
+      })
+      .expect(201);
+
+    const docId = uploadRes.body.document.id;
+
+    const shareRes = await alice.agent
+      .post(`/api/documents/${docId}/share`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .send({ recipientEmail: bob.user.email, permission: 'VIEW' })
+      .expect(201);
+
+    const permissionId = shareRes.body.permission.id;
+
+    // 1) Unauthorized share attempt (with retry using same Idempotency-Key)
+    const shareRetryKey = 'unauth-share-retry-1';
+    await bob.agent
+      .post(`/api/documents/${docId}/share`)
+      .set('X-CSRF-Token', bob.csrfToken)
+      .set('Idempotency-Key', shareRetryKey)
+      .send({ recipientEmail: charlie.user.email, permission: 'DOWNLOAD' })
+      .expect(403);
+
+    await bob.agent
+      .post(`/api/documents/${docId}/share`)
+      .set('X-CSRF-Token', bob.csrfToken)
+      .set('Idempotency-Key', shareRetryKey)
+      .send({ recipientEmail: charlie.user.email, permission: 'DOWNLOAD' })
+      .expect(403);
+
+    // 2) Unauthorized permission upgrade attempt
+    await bob.agent
+      .patch(`/api/permissions/${permissionId}`)
+      .set('X-CSRF-Token', bob.csrfToken)
+      .send({ permission: 'DOWNLOAD' })
+      .expect(403);
+
+    // 3) Unauthorized revocation attempt
+    await charlie.agent
+      .delete(`/api/permissions/${permissionId}`)
+      .set('X-CSRF-Token', charlie.csrfToken)
+      .expect(403);
+
+    // 4) Unauthorized delete attempt (concurrent rejected requests)
+    await Promise.all([
+      bob.agent
+        .delete(`/api/documents/${docId}`)
+        .set('X-CSRF-Token', bob.csrfToken)
+        .expect(403),
+      charlie.agent
+        .delete(`/api/documents/${docId}`)
+        .set('X-CSRF-Token', charlie.csrfToken)
+        .expect(403),
+    ]);
+
+    // Verify document and permission records remain completely unmodified
+    const dbDoc = await prisma.document.findUnique({ where: { id: docId } });
+    expect(dbDoc).not.toBeNull();
+    const dbPerm = await prisma.documentPermission.findUnique({ where: { id: permissionId } });
+    expect(dbPerm?.permission).toBe('VIEW');
+    expect(dbPerm?.revokedAt).toBeNull();
+    const charliePerm = await prisma.documentPermission.findUnique({
+      where: { documentId_recipientId: { documentId: docId, recipientId: charlie.user.id } },
+    });
+    expect(charliePerm).toBeNull();
+
+    // Verify every unauthorized attempt persisted in AuditLog (and retried share did not duplicate)
+    const persistedUnauthLogs = await prisma.auditLog.findMany({
+      where: {
+        documentId: docId,
+        eventType: 'UNAUTHORIZED_ACCESS',
+      },
+      orderBy: { sequence: 'asc' },
+    });
+
+    const actions = persistedUnauthLogs.map(
+      (entry) => (JSON.parse(entry.metadata) as { action?: string }).action
+    );
+    expect(actions.filter((a) => a === 'SHARE_DOCUMENT')).toHaveLength(1);
+    expect(actions.filter((a) => a === 'UPDATE_PERMISSION')).toHaveLength(1);
+    expect(actions.filter((a) => a === 'REVOKE_PERMISSION')).toHaveLength(1);
+    expect(actions.filter((a) => a === 'DELETE_DOCUMENT')).toHaveLength(2);
+
+    // Audit chain remains valid with contiguous sequences
+    const chainResult = await verifyAuditChain();
+    expect(chainResult.valid).toBe(true);
+  });
+
+  it('17. File integrity verification blocks tampered and missing files on /view and /download without leaking paths or contents', async () => {
+    const originalContent = 'Sensitive original quarterly statement';
+    const uploadRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from(originalContent), {
+        filename: 'integrity-check.txt',
+        contentType: 'text/plain',
+      })
+      .expect(201);
+
+    const docId = uploadRes.body.document.id;
+
+    await alice.agent
+      .post(`/api/documents/${docId}/share`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .send({ recipientEmail: bob.user.email, permission: 'DOWNLOAD' })
+      .expect(201);
+
+    // Baseline: unmodified file succeeds
+    const okView = await bob.agent.get(`/api/documents/${docId}/view`).expect(200);
+    expect(okView.text).toBe(originalContent);
+
+    // Tamper with the stored file on disk
+    const dbDoc = await prisma.document.findUniqueOrThrow({ where: { id: docId } });
+    const storedPath = resolveSafeStoragePath(dbDoc.storageName);
+    const tamperedContent = 'TAMPERED PAYLOAD BY ATTACKER';
+    fs.writeFileSync(storedPath, tamperedContent);
+
+    const tamperedView = await bob.agent.get(`/api/documents/${docId}/view`).expect(500);
+    expect(tamperedView.body.code).toBe('FILE_INTEGRITY_ERROR');
+    expect(JSON.stringify(tamperedView.body)).not.toContain(tamperedContent);
+    expect(JSON.stringify(tamperedView.body)).not.toContain(dbDoc.storageName);
+    expect(JSON.stringify(tamperedView.body)).not.toContain(testStorageDir);
+
+    const tamperedDownload = await bob.agent.get(`/api/documents/${docId}/download`).expect(500);
+    expect(tamperedDownload.body.code).toBe('FILE_INTEGRITY_ERROR');
+    expect(JSON.stringify(tamperedDownload.body)).not.toContain(tamperedContent);
+    expect(JSON.stringify(tamperedDownload.body)).not.toContain(dbDoc.storageName);
+    expect(JSON.stringify(tamperedDownload.body)).not.toContain(testStorageDir);
+
+    // Remove the file from disk to test safe missing-file handling
+    fs.unlinkSync(storedPath);
+
+    const missingView = await alice.agent.get(`/api/documents/${docId}/view`).expect(500);
+    expect(missingView.body.code).toBe('DOCUMENT_STORAGE_UNAVAILABLE');
+    expect(JSON.stringify(missingView.body)).not.toContain(dbDoc.storageName);
+    expect(JSON.stringify(missingView.body)).not.toContain(testStorageDir);
+
+    const missingDownload = await alice.agent.get(`/api/documents/${docId}/download`).expect(500);
+    expect(missingDownload.body.code).toBe('DOCUMENT_STORAGE_UNAVAILABLE');
+    expect(JSON.stringify(missingDownload.body)).not.toContain(dbDoc.storageName);
+    expect(JSON.stringify(missingDownload.body)).not.toContain(testStorageDir);
+
+    // Verify FILE_INTEGRITY_FAILURE audit logs were persisted cleanly
+    const integrityLogs = await prisma.auditLog.findMany({
+      where: {
+        documentId: docId,
+        eventType: 'FILE_INTEGRITY_FAILURE',
+      },
+    });
+    expect(integrityLogs).toHaveLength(4);
+    const reasons = integrityLogs.map(
+      (log) => (JSON.parse(log.metadata) as { reason?: string }).reason
+    );
+    expect(reasons.filter((r) => r === 'CHECKSUM_MISMATCH')).toHaveLength(2);
+    expect(reasons.filter((r) => r === 'STORAGE_FILE_MISSING')).toHaveLength(2);
+
+    const chainResult = await verifyAuditChain();
+    expect(chainResult.valid).toBe(true);
+  });
+
+  it('18. SQLite triggers enforce AuditLog immutability, CHECK rejects invalid permissions, and foreign keys stay enabled', async () => {
+    // Re-running startup bootstrap must preserve triggers and foreign-key enforcement
+    await initDatabasePragmas();
+
+    const fkRows = await prisma.$queryRawUnsafe<Array<{ foreign_keys: number | bigint }>>(
+      `PRAGMA foreign_keys;`
+    );
+    expect(Number(fkRows[0]?.foreign_keys)).toBe(1);
+
+    const sampleLog = await prisma.auditLog.findFirst({ orderBy: { sequence: 'asc' } });
+    expect(sampleLog).not.toBeNull();
+
+    // Direct UPDATE must be rejected by SQLite trigger
+    await expect(
+      prisma.$executeRawUnsafe(
+        `UPDATE "AuditLog" SET eventType = 'FORGED' WHERE id = ?`,
+        sampleLog!.id
+      )
+    ).rejects.toThrow(/AuditLog is append-only/i);
+
+    // Direct DELETE must be rejected by SQLite trigger
+    await expect(
+      prisma.$executeRawUnsafe(`DELETE FROM "AuditLog" WHERE id = ?`, sampleLog!.id)
+    ).rejects.toThrow(/AuditLog is append-only/i);
+
+    // Normal audit INSERT continues working via application flow
+    const uploadRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from('Constraint check file'), {
+        filename: 'constraint-check.txt',
+        contentType: 'text/plain',
+      })
+      .expect(201);
+
+    const docId = uploadRes.body.document.id;
+
+    // Invalid DocumentPermission.permission value must be rejected by SQLite CHECK constraint
+    await expect(
+      prisma.$executeRawUnsafe(
+        `INSERT INTO "DocumentPermission" ("id", "documentId", "ownerId", "recipientId", "permission", "grantedAt", "updatedAt")
+         VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+        '99999999-9999-4999-8999-999999999999',
+        docId,
+        alice.user.id,
+        bob.user.id,
+        'ADMIN'
+      )
+    ).rejects.toThrow(/CHECK constraint failed/i);
+
+    const chainResult = await verifyAuditChain();
+    expect(chainResult.valid).toBe(true);
+  });
+
+  it('19. Document deletion removes physical file, preserves audit history, and retains owner-only audit visibility', async () => {
+    const uploadRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from('Confidential contract to delete'), {
+        filename: 'deleted-history.txt',
+        contentType: 'text/plain',
+      })
+      .expect(201);
+
+    const docId = uploadRes.body.document.id;
+    const dbDoc = await prisma.document.findUniqueOrThrow({ where: { id: docId } });
+    const storedPath = resolveSafeStoragePath(dbDoc.storageName);
+    expect(fs.existsSync(storedPath)).toBe(true);
+
+    // Share with Bob, let Bob view & download, and have Charlie attempt unauthorized view
+    await alice.agent
+      .post(`/api/documents/${docId}/share`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .send({ recipientEmail: bob.user.email, permission: 'DOWNLOAD' })
+      .expect(201);
+
+    await bob.agent.get(`/api/documents/${docId}/view`).expect(200);
+    await bob.agent.get(`/api/documents/${docId}/download`).expect(200);
+    await charlie.agent.get(`/api/documents/${docId}/view`).expect(404);
+
+    // Alice deletes the document
+    await alice.agent
+      .delete(`/api/documents/${docId}`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .expect(200);
+
+    // Physical file and Document row must be removed
+    expect(fs.existsSync(storedPath)).toBe(false);
+    const deletedDoc = await prisma.document.findUnique({ where: { id: docId } });
+    expect(deletedDoc).toBeNull();
+
+    // Alice (owner) still sees full historical activity on the deleted document
+    const aliceLogsRes = await alice.agent
+      .get(`/api/audit-logs?documentId=${docId}`)
+      .expect(200);
+    const aliceEvents = aliceLogsRes.body.logs as Array<{
+      eventType: string;
+      actorId: string | null;
+      documentName: string | null;
+    }>;
+    const aliceEventTypes = aliceEvents.map((e) => e.eventType);
+
+    expect(aliceEventTypes).toContain('DOCUMENT_UPLOAD');
+    expect(aliceEventTypes).toContain('DOCUMENT_SHARE');
+    expect(aliceEventTypes).toContain('DOCUMENT_VIEW');
+    expect(aliceEventTypes).toContain('DOCUMENT_DOWNLOAD');
+    expect(aliceEventTypes).toContain('UNAUTHORIZED_ACCESS');
+    expect(aliceEventTypes).toContain('DOCUMENT_DELETE');
+    expect(aliceEvents.every((e) => e.documentName === 'deleted-history.txt')).toBe(true);
+
+    // Bob (former recipient) sees only his own/recipient-scoped events, never Alice's delete or Charlie's unauthorized attempt
+    const bobLogsRes = await bob.agent.get(`/api/audit-logs?documentId=${docId}`).expect(200);
+    const bobEventTypes = (bobLogsRes.body.logs as Array<{ eventType: string }>).map(
+      (e) => e.eventType
+    );
+    expect(bobEventTypes).toContain('DOCUMENT_VIEW');
+    expect(bobEventTypes).toContain('DOCUMENT_DOWNLOAD');
+    expect(bobEventTypes).not.toContain('DOCUMENT_UPLOAD');
+    expect(bobEventTypes).not.toContain('DOCUMENT_DELETE');
+    expect(bobEventTypes).not.toContain('UNAUTHORIZED_ACCESS');
+
+    // Charlie (outsider) cannot see Alice's or Bob's historical records for the deleted document
+    const charlieLogsRes = await charlie.agent
+      .get(`/api/audit-logs?documentId=${docId}`)
+      .expect(200);
+    const charlieLogs = charlieLogsRes.body.logs as Array<{
+      eventType: string;
+      actorId: string | null;
+    }>;
+    expect(charlieLogs.every((e) => e.actorId === charlie.user.id)).toBe(true);
+    expect(charlieLogs.some((e) => e.eventType === 'DOCUMENT_UPLOAD')).toBe(false);
+    expect(charlieLogs.some((e) => e.eventType === 'DOCUMENT_VIEW')).toBe(false);
+    expect(charlieLogs.some((e) => e.eventType === 'DOCUMENT_DOWNLOAD')).toBe(false);
+    expect(charlieLogs.some((e) => e.eventType === 'DOCUMENT_DELETE')).toBe(false);
+
+    // Audit chain remains valid after document deletion
+    const chainResult = await verifyAuditChain();
+    expect(chainResult.valid).toBe(true);
   });
 });

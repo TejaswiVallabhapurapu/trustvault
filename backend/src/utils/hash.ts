@@ -44,6 +44,7 @@ export interface AuditHashInput {
   actorId: string | null;
   eventType: string;
   documentId: string | null;
+  documentOwnerId?: string | null;
   recipientId: string | null;
   metadata: string;
   createdAt: string;
@@ -57,6 +58,7 @@ export function computeAuditHash(payload: AuditHashInput): string {
     actorId: payload.actorId,
     eventType: payload.eventType,
     documentId: payload.documentId,
+    ...(payload.documentOwnerId ? { documentOwnerId: payload.documentOwnerId } : {}),
     recipientId: payload.recipientId,
     metadata: payload.metadata,
     createdAt: payload.createdAt,

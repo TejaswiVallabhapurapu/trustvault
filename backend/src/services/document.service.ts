@@ -2,7 +2,7 @@ import { env } from '../config/env.js';
 import { prisma } from '../config/prisma.js';
 import {
   deletePrivateFile,
-  readPrivateFile,
+  readAndVerifyPrivateFile,
   writePrivateFile,
 } from '../config/storage.js';
 import { AppError } from '../utils/errors.js';
@@ -143,6 +143,7 @@ export async function uploadDocument(input: {
           actorId: input.ownerId,
           eventType: AuditEventType.DOCUMENT_UPLOAD,
           documentId: doc.id,
+          documentOwnerId: doc.ownerId,
           idempotencyKey: scopedKey,
           metadata: {
             originalName: doc.originalName,
@@ -241,9 +242,11 @@ export async function getDocumentDetails(documentId: string, requesterId: string
       actorId: requesterId,
       eventType: AuditEventType.UNAUTHORIZED_ACCESS,
       documentId: doc?.id ?? null,
+      documentOwnerId: doc?.ownerId ?? null,
       metadata: {
         action: 'GET_DOCUMENT_DETAILS',
         requestedId: documentId,
+        ...(doc ? { originalName: doc.originalName } : {}),
       },
     });
     throw new AppError(404, 'DOCUMENT_NOT_FOUND', 'Document not found or access denied.');
@@ -272,6 +275,56 @@ export async function getDocumentDetails(documentId: string, requesterId: string
   };
 }
 
+async function loadVerifiedDocumentBuffer(
+  doc: {
+    id: string;
+    ownerId: string;
+    originalName: string;
+    storageName: string;
+    sha256Checksum: string;
+  },
+  requesterId: string,
+  action: 'VIEW_DOCUMENT' | 'DOWNLOAD_DOCUMENT'
+): Promise<Buffer> {
+  const readResult = await readAndVerifyPrivateFile(doc.storageName, doc.sha256Checksum);
+
+  if (!readResult.ok) {
+    await appendAuditLog({
+      actorId: requesterId,
+      eventType: AuditEventType.FILE_INTEGRITY_FAILURE,
+      documentId: doc.id,
+      documentOwnerId: doc.ownerId,
+      metadata: {
+        action,
+        originalName: doc.originalName,
+        reason: readResult.reason,
+        ...(readResult.actualSha256
+          ? {
+              expectedChecksumPrefix: doc.sha256Checksum.slice(0, 12),
+              actualChecksumPrefix: readResult.actualSha256.slice(0, 12),
+            }
+          : {}),
+      },
+    });
+
+    if (readResult.reason === 'CHECKSUM_MISMATCH') {
+      throw new AppError(
+        500,
+        'FILE_INTEGRITY_ERROR',
+        'Document integrity verification failed. Access has been blocked for security.'
+      );
+    }
+
+    throw new AppError(
+      500,
+      'DOCUMENT_STORAGE_UNAVAILABLE',
+      'The requested document could not be retrieved from secure storage.'
+    );
+  }
+
+  return readResult.buffer;
+}
+
 export async function getDocumentForView(
   documentId: string,
   requesterId: string,
@@ -284,15 +337,17 @@ export async function getDocumentForView(
       actorId: requesterId,
       eventType: AuditEventType.UNAUTHORIZED_ACCESS,
       documentId: doc?.id ?? null,
+      documentOwnerId: doc?.ownerId ?? null,
       metadata: {
         action: 'VIEW_DOCUMENT',
         requestedId: documentId,
+        ...(doc ? { originalName: doc.originalName } : {}),
       },
     });
     throw new AppError(404, 'DOCUMENT_NOT_FOUND', 'Document not found or access denied.');
   }
 
-  const buffer = await readPrivateFile(doc.storageName);
+  const buffer = await loadVerifiedDocumentBuffer(doc, requesterId, 'VIEW_DOCUMENT');
   const scopedKey = buildScopedIdempotencyKey(
     requesterId,
     `DOCUMENT_VIEW:${doc.id}`,
@@ -303,6 +358,7 @@ export async function getDocumentForView(
     actorId: requesterId,
     eventType: AuditEventType.DOCUMENT_VIEW,
     documentId: doc.id,
+    documentOwnerId: doc.ownerId,
     idempotencyKey: scopedKey,
     metadata: {
       originalName: doc.originalName,
@@ -314,7 +370,7 @@ export async function getDocumentForView(
     buffer,
     originalName: doc.originalName,
     mimeType: doc.mimeType,
-    sizeBytes: doc.sizeBytes,
+    sizeBytes: buffer.length,
   };
 }
 
@@ -330,9 +386,11 @@ export async function getDocumentForDownload(
       actorId: requesterId,
       eventType: AuditEventType.UNAUTHORIZED_ACCESS,
       documentId: doc?.id ?? null,
+      documentOwnerId: doc?.ownerId ?? null,
       metadata: {
         action: 'DOWNLOAD_DOCUMENT',
         requestedId: documentId,
+        ...(doc ? { originalName: doc.originalName } : {}),
       },
     });
     throw new AppError(404, 'DOCUMENT_NOT_FOUND', 'Document not found or access denied.');
@@ -343,8 +401,10 @@ export async function getDocumentForDownload(
       actorId: requesterId,
       eventType: AuditEventType.UNAUTHORIZED_ACCESS,
       documentId: doc.id,
+      documentOwnerId: doc.ownerId,
       metadata: {
         action: 'DOWNLOAD_DOCUMENT',
+        originalName: doc.originalName,
         reason: 'VIEW_ONLY_PERMISSION_BLOCKED',
       },
     });
@@ -355,7 +415,7 @@ export async function getDocumentForDownload(
     );
   }
 
-  const buffer = await readPrivateFile(doc.storageName);
+  const buffer = await loadVerifiedDocumentBuffer(doc, requesterId, 'DOWNLOAD_DOCUMENT');
   const scopedKey = buildScopedIdempotencyKey(
     requesterId,
     `DOCUMENT_DOWNLOAD:${doc.id}`,
@@ -366,6 +426,7 @@ export async function getDocumentForDownload(
     actorId: requesterId,
     eventType: AuditEventType.DOCUMENT_DOWNLOAD,
     documentId: doc.id,
+    documentOwnerId: doc.ownerId,
     idempotencyKey: scopedKey,
     metadata: {
       originalName: doc.originalName,
@@ -377,7 +438,7 @@ export async function getDocumentForDownload(
     buffer,
     originalName: doc.originalName,
     mimeType: doc.mimeType,
-    sizeBytes: doc.sizeBytes,
+    sizeBytes: buffer.length,
   };
 }
 
@@ -391,18 +452,33 @@ export async function deleteDocument(
     `DOCUMENT_DELETE:${documentId}`,
     idempotencyKey
   );
+  const unauthorizedScopedKey = buildScopedIdempotencyKey(
+    requesterId,
+    `UNAUTHORIZED_DELETE:${documentId}`,
+    idempotencyKey
+  );
+
+  type DeleteOutcome =
+    | {
+        kind: 'ok';
+        statusCode: number;
+        body: { deleted: boolean; documentId: string };
+        storageNameToDelete: string | null;
+      }
+    | { kind: 'error'; error: AppError };
 
   const outcome = await withAuditWriteLock(() =>
-    prisma.$transaction(async (tx) => {
+    prisma.$transaction<DeleteOutcome>(async (tx) => {
       if (scopedKey) {
         const replay = await tx.idempotencyRecord.findUnique({
           where: { key: scopedKey },
         });
         if (replay) {
           return {
+            kind: 'ok',
             statusCode: replay.statusCode,
             body: JSON.parse(replay.responseBody),
-            storageNameToDelete: null as string | null,
+            storageNameToDelete: null,
           };
         }
       }
@@ -412,7 +488,10 @@ export async function deleteDocument(
       });
 
       if (!doc) {
-        throw new AppError(404, 'DOCUMENT_NOT_FOUND', 'Document not found or access denied.');
+        return {
+          kind: 'error',
+          error: new AppError(404, 'DOCUMENT_NOT_FOUND', 'Document not found or access denied.'),
+        };
       }
 
       if (doc.ownerId !== requesterId) {
@@ -420,12 +499,22 @@ export async function deleteDocument(
           actorId: requesterId,
           eventType: AuditEventType.UNAUTHORIZED_ACCESS,
           documentId: doc.id,
+          documentOwnerId: doc.ownerId,
+          idempotencyKey: unauthorizedScopedKey,
           metadata: {
             action: 'DELETE_DOCUMENT',
+            originalName: doc.originalName,
             reason: 'NON_OWNER_DELETE_BLOCKED',
           },
         });
-        throw new AppError(403, 'OWNER_ONLY_ACTION', 'Only the document owner can delete this document.');
+        return {
+          kind: 'error',
+          error: new AppError(
+            403,
+            'OWNER_ONLY_ACTION',
+            'Only the document owner can delete this document.'
+          ),
+        };
       }
 
       await tx.document.delete({ where: { id: doc.id } });
@@ -434,6 +523,7 @@ export async function deleteDocument(
         actorId: requesterId,
         eventType: AuditEventType.DOCUMENT_DELETE,
         documentId: doc.id,
+        documentOwnerId: doc.ownerId,
         idempotencyKey: scopedKey,
         metadata: {
           originalName: doc.originalName,
@@ -459,12 +549,17 @@ export async function deleteDocument(
       }
 
       return {
+        kind: 'ok',
         statusCode: 200,
         body: responseBody,
         storageNameToDelete: doc.storageName,
       };
     })
   );
+
+  if (outcome.kind === 'error') {
+    throw outcome.error;
+  }
 
   if (outcome.storageNameToDelete) {
     await deletePrivateFile(outcome.storageNameToDelete);
