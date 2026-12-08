@@ -1,5 +1,9 @@
 import type { NextFunction, Request, Response } from 'express';
-import { listUserAuditLogs, verifyAuditChain } from '../services/audit.service.js';
+import {
+  listUserAuditLogs,
+  toPublicAuditVerification,
+  verifyAuditChain,
+} from '../services/audit.service.js';
 import { assertValidUuid } from '../validators/schemas.js';
 
 export async function listAuditLogsController(
@@ -40,7 +44,8 @@ export async function verifyAuditChainController(
   next: NextFunction
 ): Promise<void> {
   try {
-    const verification = await verifyAuditChain();
+    const fullVerification = await verifyAuditChain();
+    const verification = toPublicAuditVerification(fullVerification);
     res.setHeader('Cache-Control', 'no-store');
     res.status(200).json({ verification });
   } catch (err) {

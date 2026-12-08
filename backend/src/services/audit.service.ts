@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { Prisma } from '@prisma/client';
+import { Prisma, type AuditLog } from '@prisma/client';
 import { prisma } from '../config/prisma.js';
 import { canonicalJson, computeAuditHash } from '../utils/hash.js';
 
@@ -54,11 +54,20 @@ export function withAuditWriteLock<T>(operation: () => Promise<T>): Promise<T> {
   return next;
 }
 
+// Security events that represent distinct access or denial occurrences must NEVER
+// be suppressed or deduplicated via a client-controlled Idempotency-Key.
+const NON_DEDUPLICABLE_AUDIT_EVENTS = new Set<AuditEventType>([
+  AuditEventType.DOCUMENT_VIEW,
+  AuditEventType.DOCUMENT_DOWNLOAD,
+  AuditEventType.UNAUTHORIZED_ACCESS,
+]);
+
 export async function appendAuditLogTx(
   tx: Prisma.TransactionClient,
   params: AppendAuditParams
 ) {
-  const normalizedKey = params.idempotencyKey?.trim() || null;
+  const allowIdempotency = !NON_DEDUPLICABLE_AUDIT_EVENTS.has(params.eventType);
+  const normalizedKey = allowIdempotency ? params.idempotencyKey?.trim() || null : null;
 
   if (normalizedKey) {
     const existing = await tx.auditLog.findUnique({
@@ -123,85 +132,158 @@ export async function appendAuditLog(params: AppendAuditParams) {
   );
 }
 
-export async function verifyAuditChain(): Promise<AuditChainVerificationResult> {
-  const checkedAt = new Date().toISOString();
-  const entries = await prisma.auditLog.findMany({
-    orderBy: { sequence: 'asc' },
-  });
+export interface PublicAuditChainVerificationResult {
+  valid: boolean;
+  status: 'VERIFIED' | 'TAMPERING_DETECTED';
+  checkedAt: string;
+  message: string;
+}
 
-  if (entries.length === 0) {
+export function toPublicAuditVerification(
+  result: AuditChainVerificationResult
+): PublicAuditChainVerificationResult {
+  if (result.valid) {
     return {
       valid: true,
-      totalEvents: 0,
-      checkedAt,
-      latestHash: 'GENESIS',
+      status: 'VERIFIED',
+      checkedAt: result.checkedAt,
+      message: 'Cryptographic audit hash chain verified with zero tampering detected.',
     };
   }
 
-  let expectedPreviousHash = 'GENESIS';
-
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
-    const expectedSequence = i + 1;
-
-    if (entry.sequence !== expectedSequence) {
-      return {
-        valid: false,
-        totalEvents: entries.length,
-        checkedAt,
-        latestHash: entries[entries.length - 1].currentHash,
-        firstInvalidSequence: entry.sequence,
-        firstInvalidId: entry.id,
-        reason: `Sequence gap or reorder detected at index ${i}: expected sequence ${expectedSequence}, found ${entry.sequence}.`,
-      };
-    }
-
-    if (entry.previousHash !== expectedPreviousHash) {
-      return {
-        valid: false,
-        totalEvents: entries.length,
-        checkedAt,
-        latestHash: entries[entries.length - 1].currentHash,
-        firstInvalidSequence: entry.sequence,
-        firstInvalidId: entry.id,
-        reason: `Broken hash link at sequence ${entry.sequence}: previousHash does not match prior event hash.`,
-      };
-    }
-
-    const recomputedHash = computeAuditHash({
-      id: entry.id,
-      sequence: entry.sequence,
-      actorId: entry.actorId,
-      eventType: entry.eventType,
-      documentId: entry.documentId,
-      documentOwnerId: entry.documentOwnerId,
-      recipientId: entry.recipientId,
-      metadata: entry.metadata,
-      createdAt: entry.createdAt.toISOString(),
-      previousHash: entry.previousHash,
-    });
-
-    if (recomputedHash !== entry.currentHash) {
-      return {
-        valid: false,
-        totalEvents: entries.length,
-        checkedAt,
-        latestHash: entries[entries.length - 1].currentHash,
-        firstInvalidSequence: entry.sequence,
-        firstInvalidId: entry.id,
-        reason: `Tampered payload detected at sequence ${entry.sequence}: recomputed SHA-256 does not match stored currentHash.`,
-      };
-    }
-
-    expectedPreviousHash = entry.currentHash;
-  }
-
   return {
-    valid: true,
-    totalEvents: entries.length,
-    checkedAt,
-    latestHash: expectedPreviousHash,
+    valid: false,
+    status: 'TAMPERING_DETECTED',
+    checkedAt: result.checkedAt,
+    message: 'Audit chain integrity failure detected. Contact your vault administrator.',
   };
+}
+
+const DEFAULT_VERIFY_BATCH_SIZE = 500;
+const MAX_VERIFY_BATCH_SIZE = 2000;
+
+export async function verifyAuditChain(options?: {
+  batchSize?: number;
+}): Promise<AuditChainVerificationResult> {
+  const rawBatchSize = options?.batchSize ?? DEFAULT_VERIFY_BATCH_SIZE;
+  const batchSize =
+    Number.isInteger(rawBatchSize) && rawBatchSize >= 1
+      ? Math.min(rawBatchSize, MAX_VERIFY_BATCH_SIZE)
+      : DEFAULT_VERIFY_BATCH_SIZE;
+
+  return withAuditWriteLock(async () => {
+    const checkedAt = new Date().toISOString();
+    const totalEvents = await prisma.auditLog.count();
+
+    if (totalEvents === 0) {
+      return {
+        valid: true,
+        totalEvents: 0,
+        checkedAt,
+        latestHash: 'GENESIS',
+      };
+    }
+
+    const latestRow = await prisma.auditLog.findFirst({
+      orderBy: { sequence: 'desc' },
+      select: { currentHash: true },
+    });
+    const latestHash = latestRow?.currentHash ?? 'GENESIS';
+
+    let expectedSequence = 1;
+    let expectedPreviousHash = 'GENESIS';
+    let lastSeenSequence: number | null = null;
+    let totalChecked = 0;
+
+    while (true) {
+      const batch: AuditLog[] = await prisma.auditLog.findMany({
+        where: lastSeenSequence === null ? undefined : { sequence: { gt: lastSeenSequence } },
+        orderBy: { sequence: 'asc' },
+        take: batchSize,
+      });
+
+      if (batch.length === 0) {
+        break;
+      }
+
+      for (const entry of batch) {
+        if (entry.sequence !== expectedSequence) {
+          return {
+            valid: false,
+            totalEvents,
+            checkedAt,
+            latestHash,
+            firstInvalidSequence: entry.sequence,
+            firstInvalidId: entry.id,
+            reason: `Sequence gap or reorder detected at index ${totalChecked}: expected sequence ${expectedSequence}, found ${entry.sequence}.`,
+          };
+        }
+
+        if (entry.previousHash !== expectedPreviousHash) {
+          return {
+            valid: false,
+            totalEvents,
+            checkedAt,
+            latestHash,
+            firstInvalidSequence: entry.sequence,
+            firstInvalidId: entry.id,
+            reason: `Broken hash link at sequence ${entry.sequence}: previousHash does not match prior event hash.`,
+          };
+        }
+
+        const recomputedHash = computeAuditHash({
+          id: entry.id,
+          sequence: entry.sequence,
+          actorId: entry.actorId,
+          eventType: entry.eventType,
+          documentId: entry.documentId,
+          documentOwnerId: entry.documentOwnerId,
+          recipientId: entry.recipientId,
+          metadata: entry.metadata,
+          createdAt: entry.createdAt.toISOString(),
+          previousHash: entry.previousHash,
+        });
+
+        if (recomputedHash !== entry.currentHash) {
+          return {
+            valid: false,
+            totalEvents,
+            checkedAt,
+            latestHash,
+            firstInvalidSequence: entry.sequence,
+            firstInvalidId: entry.id,
+            reason: `Tampered payload detected at sequence ${entry.sequence}: recomputed SHA-256 does not match stored currentHash.`,
+          };
+        }
+
+        expectedPreviousHash = entry.currentHash;
+        lastSeenSequence = entry.sequence;
+        expectedSequence += 1;
+        totalChecked += 1;
+      }
+
+      if (batch.length < batchSize) {
+        break;
+      }
+    }
+
+    if (totalChecked !== totalEvents) {
+      return {
+        valid: false,
+        totalEvents,
+        checkedAt,
+        latestHash,
+        reason: `Incomplete audit chain scan: verified ${totalChecked} of ${totalEvents} rows.`,
+      };
+    }
+
+    return {
+      valid: true,
+      totalEvents: totalChecked,
+      checkedAt,
+      latestHash: expectedPreviousHash,
+    };
+  });
 }
 
 export async function listUserAuditLogs(
@@ -240,7 +322,10 @@ export async function listUserAuditLogs(
     : {
         OR: [
           { actorId: userId },
-          { recipientId: userId },
+          {
+            recipientId: userId,
+            eventType: { not: AuditEventType.UNAUTHORIZED_ACCESS },
+          },
           ...ownerScopeConditions,
         ],
       };
@@ -269,7 +354,7 @@ export async function listUserAuditLogs(
       log.eventType === AuditEventType.UNAUTHORIZED_ACCESS && !isOwnedByRequester(log);
 
     if (log.actorId) userIds.add(log.actorId);
-    if (log.recipientId && (!shouldRedactUnauthorized || log.recipientId === userId)) {
+    if (log.recipientId && !shouldRedactUnauthorized) {
       userIds.add(log.recipientId);
     }
     if (log.documentId && !shouldRedactUnauthorized) {
@@ -310,11 +395,18 @@ export async function listUserAuditLogs(
     const actor = log.actorId ? userMap.get(log.actorId) ?? null : null;
 
     if (shouldRedactUnauthorized) {
-      const redactedMeta = { ...parsedMeta };
-      delete redactedMeta.originalName;
-
-      const visibleRecipientId = log.recipientId === userId ? log.recipientId : null;
-      const visibleRecipient = visibleRecipientId ? userMap.get(visibleRecipientId) ?? null : null;
+      // Strictly allowlist non-sensitive fields so non-owners cannot distinguish
+      // existing cross-tenant resources from nonexistent IDs via their own audit feed.
+      const redactedMeta: Record<string, unknown> = {};
+      if (typeof parsedMeta.action === 'string') {
+        redactedMeta.action = parsedMeta.action;
+      }
+      if (typeof parsedMeta.requestedId === 'string') {
+        redactedMeta.requestedId = parsedMeta.requestedId;
+      }
+      if (parsedMeta.reason === 'VIEW_ONLY_PERMISSION_BLOCKED') {
+        redactedMeta.reason = parsedMeta.reason;
+      }
 
       return {
         id: log.id,
@@ -322,8 +414,8 @@ export async function listUserAuditLogs(
         eventType: log.eventType,
         actorId: log.actorId,
         actor,
-        recipientId: visibleRecipientId,
-        recipient: visibleRecipient,
+        recipientId: null,
+        recipient: null,
         documentId: null,
         documentName: null,
         metadata: redactedMeta,

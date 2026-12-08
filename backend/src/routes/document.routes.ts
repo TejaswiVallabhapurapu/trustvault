@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import multer from 'multer';
 import { env } from '../config/env.js';
 import {
@@ -17,6 +17,7 @@ import {
 } from '../controllers/permission.controller.js';
 import { requireAuth } from '../middleware/auth.middleware.js';
 import { requireCsrf } from '../middleware/csrf.middleware.js';
+import { uploadRateLimiter } from '../middleware/rateLimit.middleware.js';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -30,21 +31,28 @@ const upload = multer({
   },
 });
 
-export const documentRouter = Router();
+export function createDocumentRouter(uploadLimiter: RequestHandler = uploadRateLimiter): Router {
+  const router = Router();
 
-// All document routes strictly require server-side authentication
-documentRouter.use(requireAuth);
+  // All document routes strictly require server-side authentication
+  router.use(requireAuth);
 
-// Static sub-routes registered BEFORE /:id to prevent parameter collision
-documentRouter.get('/shared-with-me', listSharedWithMeController);
-documentRouter.get('/shared-by-me', listSharedByMeController);
+  // Static sub-routes registered BEFORE /:id to prevent parameter collision
+  router.get('/shared-with-me', listSharedWithMeController);
+  router.get('/shared-by-me', listSharedByMeController);
 
-documentRouter.post('/', requireCsrf, upload.single('file'), uploadDocumentController);
-documentRouter.get('/', listDocumentsController);
-documentRouter.get('/:id', getDocumentDetailsController);
-documentRouter.get('/:id/view', viewDocumentController);
-documentRouter.get('/:id/download', downloadDocumentController);
-documentRouter.delete('/:id', requireCsrf, deleteDocumentController);
+  // Rate limit uploads before Multer buffers multipart file bytes in memory
+  router.post('/', requireCsrf, uploadLimiter, upload.single('file'), uploadDocumentController);
+  router.get('/', listDocumentsController);
+  router.get('/:id', getDocumentDetailsController);
+  router.get('/:id/view', viewDocumentController);
+  router.get('/:id/download', downloadDocumentController);
+  router.delete('/:id', requireCsrf, deleteDocumentController);
 
-documentRouter.post('/:id/share', requireCsrf, shareDocumentController);
-documentRouter.get('/:id/permissions', listDocumentPermissionsController);
+  router.post('/:id/share', requireCsrf, shareDocumentController);
+  router.get('/:id/permissions', listDocumentPermissionsController);
+
+  return router;
+}
+
+export const documentRouter = createDocumentRouter();

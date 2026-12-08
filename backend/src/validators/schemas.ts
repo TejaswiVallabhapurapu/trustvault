@@ -2,6 +2,13 @@ import { z } from 'zod';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const MAX_PASSWORD_INPUT_LENGTH = 128;
+const BCRYPT_MAX_PASSWORD_BYTES = 72;
+
+function isWithinBcryptByteLimit(value: string): boolean {
+  return Buffer.byteLength(value, 'utf8') <= BCRYPT_MAX_PASSWORD_BYTES;
+}
+
 export const registerSchema = z.object({
   name: z
     .string()
@@ -17,14 +24,24 @@ export const registerSchema = z.object({
   password: z
     .string()
     .min(8, 'Password must be at least 8 characters.')
-    .max(128, 'Password must be 128 characters or fewer.')
+    .max(MAX_PASSWORD_INPUT_LENGTH, `Password must be ${MAX_PASSWORD_INPUT_LENGTH} characters or fewer.`)
+    .refine(
+      isWithinBcryptByteLimit,
+      `Password must be ${BCRYPT_MAX_PASSWORD_BYTES} UTF-8 bytes or fewer.`
+    )
     .regex(/[A-Za-z]/, 'Password must include at least one letter.')
     .regex(/[0-9]/, 'Password must include at least one number.'),
 });
 
 export const loginSchema = z.object({
   email: z.string().trim().toLowerCase().email('Enter a valid email address.'),
-  password: z.string().min(1, 'Password is required.').max(128),
+  password: z
+    .string()
+    .min(1, 'Password is required.')
+    .max(
+      MAX_PASSWORD_INPUT_LENGTH,
+      `Password must be ${MAX_PASSWORD_INPUT_LENGTH} characters or fewer.`
+    ),
 });
 
 export const updateProfileSchema = z.object({
@@ -36,11 +53,24 @@ export const updateProfileSchema = z.object({
 });
 
 export const changePasswordSchema = z.object({
-  currentPassword: z.string().min(1, 'Current password is required.'),
+  currentPassword: z
+    .string()
+    .min(1, 'Current password is required.')
+    .max(
+      MAX_PASSWORD_INPUT_LENGTH,
+      `Current password must be ${MAX_PASSWORD_INPUT_LENGTH} characters or fewer.`
+    ),
   newPassword: z
     .string()
     .min(8, 'New password must be at least 8 characters.')
-    .max(128, 'New password must be 128 characters or fewer.')
+    .max(
+      MAX_PASSWORD_INPUT_LENGTH,
+      `New password must be ${MAX_PASSWORD_INPUT_LENGTH} characters or fewer.`
+    )
+    .refine(
+      isWithinBcryptByteLimit,
+      `New password must be ${BCRYPT_MAX_PASSWORD_BYTES} UTF-8 bytes or fewer.`
+    )
     .regex(/[A-Za-z]/, 'New password must include at least one letter.')
     .regex(/[0-9]/, 'New password must include at least one number.'),
 });

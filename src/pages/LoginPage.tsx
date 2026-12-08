@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, FolderLock, Lock, Mail, Shield } from 'lucide-react';
 import { AlertBanner } from '../components/AlertBanner';
@@ -8,12 +8,52 @@ import { useAuth } from '../hooks/useAuth';
 import { extractApiError } from '../services/api';
 import './AuthPages.css';
 
+export interface LoginLocationState {
+  from?: string;
+  loggedOut?: boolean;
+}
+
+const SAFE_INTERNAL_PATH_RE = /^\/(?!\/)/;
+
+/**
+ * Resolves the post-login destination path.
+ * - Explicit logout (`loggedOut: true`) ALWAYS takes precedence over any stale `from` value
+ *   and directs the next sign-in cleanly to `/dashboard`.
+ * - Legitimate unauthenticated navigation to a protected route preserves `from` when it is
+ *   a safe internal path (excluding `/login` and `/register`).
+ */
+export function resolvePostLoginRedirect(state: unknown): string {
+  if (!state || typeof state !== 'object') {
+    return '/dashboard';
+  }
+
+  const { from, loggedOut } = state as LoginLocationState;
+  if (loggedOut) {
+    return '/dashboard';
+  }
+
+  if (typeof from !== 'string') {
+    return '/dashboard';
+  }
+
+  const trimmed = from.trim();
+  if (
+    !trimmed ||
+    !SAFE_INTERNAL_PATH_RE.test(trimmed) ||
+    trimmed === '/login' ||
+    trimmed === '/register'
+  ) {
+    return '/dashboard';
+  }
+
+  return trimmed;
+}
+
 export function LoginPage() {
-  const { user, login } = useAuth();
+  const { user, login, clearExplicitLogout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const redirectTarget =
-    (location.state as { from?: string } | null)?.from || '/dashboard';
+  const redirectTarget = resolvePostLoginRedirect(location.state);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -21,6 +61,10 @@ export function LoginPage() {
   const [showForgotNote, setShowForgotNote] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    clearExplicitLogout();
+  }, [clearExplicitLogout]);
 
   if (user) {
     return <Navigate to={redirectTarget} replace />;

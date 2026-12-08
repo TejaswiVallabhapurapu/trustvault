@@ -43,7 +43,7 @@ export function AppLayout({ breadcrumb, action, children }: AppLayoutProps) {
     setSigningOut(true);
     try {
       await logout();
-      navigate('/login', { replace: true });
+      navigate('/login', { replace: true, state: { loggedOut: true } });
     } finally {
       setSigningOut(false);
     }

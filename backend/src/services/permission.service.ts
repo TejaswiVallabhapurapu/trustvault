@@ -62,11 +62,6 @@ export async function shareDocument(input: {
     `DOCUMENT_SHARE:${input.documentId}:${normalizedEmail}`,
     input.idempotencyKey
   );
-  const unauthorizedScopedKey = buildScopedIdempotencyKey(
-    input.ownerId,
-    `UNAUTHORIZED_SHARE:${input.documentId}:${normalizedEmail}`,
-    input.idempotencyKey
-  );
 
   type ShareOutcome =
     | { kind: 'ok'; statusCode: number; body: { permission: ReturnType<typeof toPermissionDto> } }
@@ -91,24 +86,23 @@ export async function shareDocument(input: {
         where: { id: input.documentId },
       });
 
-      if (!document) {
-        return {
-          kind: 'error',
-          error: new AppError(404, 'DOCUMENT_NOT_FOUND', 'Document not found or access denied.'),
-        };
-      }
-
-      if (document.ownerId !== input.ownerId) {
+      if (!document || document.ownerId !== input.ownerId) {
         await appendAuditLogTx(tx, {
           actorId: input.ownerId,
           eventType: AuditEventType.UNAUTHORIZED_ACCESS,
-          documentId: document.id,
-          documentOwnerId: document.ownerId,
-          idempotencyKey: unauthorizedScopedKey,
+          documentId: document?.id ?? null,
+          documentOwnerId: document?.ownerId ?? null,
           metadata: {
             action: 'SHARE_DOCUMENT',
-            originalName: document.originalName,
-            reason: 'NON_OWNER_SHARE_BLOCKED',
+            requestedId: input.documentId,
+            ...(document
+              ? {
+                  originalName: document.originalName,
+                  reason: 'NON_OWNER_SHARE_BLOCKED',
+                }
+              : {
+                  reason: 'RESOURCE_NOT_FOUND_OR_DENIED',
+                }),
           },
         });
         return {
@@ -232,11 +226,6 @@ export async function updatePermission(input: {
     `PERMISSION_UPDATE:${input.permissionId}`,
     input.idempotencyKey
   );
-  const unauthorizedScopedKey = buildScopedIdempotencyKey(
-    input.requesterId,
-    `UNAUTHORIZED_PERMISSION_UPDATE:${input.permissionId}`,
-    input.idempotencyKey
-  );
 
   type UpdateOutcome =
     | { kind: 'ok'; statusCode: number; body: { permission: ReturnType<typeof toPermissionDto> } }
@@ -276,33 +265,29 @@ export async function updatePermission(input: {
         },
       });
 
-      if (!existing) {
-        return {
-          kind: 'error',
-          error: new AppError(
-            404,
-            'PERMISSION_NOT_FOUND',
-            'Permission record not found or access denied.'
-          ),
-        };
-      }
-
       if (
+        !existing ||
         existing.ownerId !== input.requesterId ||
         existing.document.ownerId !== input.requesterId
       ) {
         await appendAuditLogTx(tx, {
           actorId: input.requesterId,
           eventType: AuditEventType.UNAUTHORIZED_ACCESS,
-          documentId: existing.documentId,
-          documentOwnerId: existing.document.ownerId,
-          recipientId: existing.recipientId,
-          idempotencyKey: unauthorizedScopedKey,
+          documentId: existing?.documentId ?? null,
+          documentOwnerId: existing?.document.ownerId ?? null,
+          recipientId: existing?.recipientId ?? null,
           metadata: {
             action: 'UPDATE_PERMISSION',
-            originalName: existing.document.originalName,
-            permissionId: existing.id,
-            reason: 'NON_OWNER_PERMISSION_MODIFY_BLOCKED',
+            requestedId: input.permissionId,
+            ...(existing
+              ? {
+                  originalName: existing.document.originalName,
+                  permissionId: existing.id,
+                  reason: 'NON_OWNER_PERMISSION_MODIFY_BLOCKED',
+                }
+              : {
+                  reason: 'RESOURCE_NOT_FOUND_OR_DENIED',
+                }),
           },
         });
         return {
@@ -398,11 +383,6 @@ export async function revokePermission(input: {
     `ACCESS_REVOKE:${input.permissionId}`,
     input.idempotencyKey
   );
-  const unauthorizedScopedKey = buildScopedIdempotencyKey(
-    input.requesterId,
-    `UNAUTHORIZED_ACCESS_REVOKE:${input.permissionId}`,
-    input.idempotencyKey
-  );
 
   type RevokeOutcome =
     | {
@@ -446,33 +426,29 @@ export async function revokePermission(input: {
         },
       });
 
-      if (!existing) {
-        return {
-          kind: 'error',
-          error: new AppError(
-            404,
-            'PERMISSION_NOT_FOUND',
-            'Permission record not found or access denied.'
-          ),
-        };
-      }
-
       if (
+        !existing ||
         existing.ownerId !== input.requesterId ||
         existing.document.ownerId !== input.requesterId
       ) {
         await appendAuditLogTx(tx, {
           actorId: input.requesterId,
           eventType: AuditEventType.UNAUTHORIZED_ACCESS,
-          documentId: existing.documentId,
-          documentOwnerId: existing.document.ownerId,
-          recipientId: existing.recipientId,
-          idempotencyKey: unauthorizedScopedKey,
+          documentId: existing?.documentId ?? null,
+          documentOwnerId: existing?.document.ownerId ?? null,
+          recipientId: existing?.recipientId ?? null,
           metadata: {
             action: 'REVOKE_PERMISSION',
-            originalName: existing.document.originalName,
-            permissionId: existing.id,
-            reason: 'NON_OWNER_REVOKE_BLOCKED',
+            requestedId: input.permissionId,
+            ...(existing
+              ? {
+                  originalName: existing.document.originalName,
+                  permissionId: existing.id,
+                  reason: 'NON_OWNER_REVOKE_BLOCKED',
+                }
+              : {
+                  reason: 'RESOURCE_NOT_FOUND_OR_DENIED',
+                }),
           },
         });
         return {

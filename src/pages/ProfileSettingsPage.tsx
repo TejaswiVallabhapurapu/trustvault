@@ -11,7 +11,7 @@ import {
 import { formatDateTime } from '../utils/format';
 
 export function ProfileSettingsPage() {
-  const { user, sessionExpiresAt, setUser, logout } = useAuth();
+  const { user, sessionExpiresAt, setUser, setSessionExpiresAt, logout } = useAuth();
   const navigate = useNavigate();
 
   const [name, setName] = useState(user?.name || '');
@@ -70,11 +70,16 @@ export function ProfileSettingsPage() {
 
     setSavingPassword(true);
     try {
-      await apiChangePassword({ currentPassword, newPassword });
+      const result = await apiChangePassword({ currentPassword, newPassword });
+      if (result.sessionExpiresAt) {
+        setSessionExpiresAt(result.sessionExpiresAt);
+      }
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      setPasswordMessage('Password updated and all other active sessions were revoked.');
+      setPasswordMessage(
+        'Password updated, your current session was rotated, and all other active sessions were revoked.'
+      );
     } catch (err) {
       setPasswordError(extractApiError(err, 'Unable to change password.'));
     } finally {

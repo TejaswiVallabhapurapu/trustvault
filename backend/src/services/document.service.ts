@@ -327,8 +327,7 @@ async function loadVerifiedDocumentBuffer(
 
 export async function getDocumentForView(
   documentId: string,
-  requesterId: string,
-  idempotencyKey?: string
+  requesterId: string
 ) {
   const { doc, role } = await resolveLiveDocumentAccess(documentId, requesterId);
 
@@ -348,18 +347,12 @@ export async function getDocumentForView(
   }
 
   const buffer = await loadVerifiedDocumentBuffer(doc, requesterId, 'VIEW_DOCUMENT');
-  const scopedKey = buildScopedIdempotencyKey(
-    requesterId,
-    `DOCUMENT_VIEW:${doc.id}`,
-    idempotencyKey
-  );
 
   await appendAuditLog({
     actorId: requesterId,
     eventType: AuditEventType.DOCUMENT_VIEW,
     documentId: doc.id,
     documentOwnerId: doc.ownerId,
-    idempotencyKey: scopedKey,
     metadata: {
       originalName: doc.originalName,
       accessRole: role,
@@ -376,8 +369,7 @@ export async function getDocumentForView(
 
 export async function getDocumentForDownload(
   documentId: string,
-  requesterId: string,
-  idempotencyKey?: string
+  requesterId: string
 ) {
   const { doc, role } = await resolveLiveDocumentAccess(documentId, requesterId);
 
@@ -416,18 +408,12 @@ export async function getDocumentForDownload(
   }
 
   const buffer = await loadVerifiedDocumentBuffer(doc, requesterId, 'DOWNLOAD_DOCUMENT');
-  const scopedKey = buildScopedIdempotencyKey(
-    requesterId,
-    `DOCUMENT_DOWNLOAD:${doc.id}`,
-    idempotencyKey
-  );
 
   await appendAuditLog({
     actorId: requesterId,
     eventType: AuditEventType.DOCUMENT_DOWNLOAD,
     documentId: doc.id,
     documentOwnerId: doc.ownerId,
-    idempotencyKey: scopedKey,
     metadata: {
       originalName: doc.originalName,
       accessRole: role,
@@ -450,11 +436,6 @@ export async function deleteDocument(
   const scopedKey = buildScopedIdempotencyKey(
     requesterId,
     `DOCUMENT_DELETE:${documentId}`,
-    idempotencyKey
-  );
-  const unauthorizedScopedKey = buildScopedIdempotencyKey(
-    requesterId,
-    `UNAUTHORIZED_DELETE:${documentId}`,
     idempotencyKey
   );
 
@@ -487,24 +468,23 @@ export async function deleteDocument(
         where: { id: documentId },
       });
 
-      if (!doc) {
-        return {
-          kind: 'error',
-          error: new AppError(404, 'DOCUMENT_NOT_FOUND', 'Document not found or access denied.'),
-        };
-      }
-
-      if (doc.ownerId !== requesterId) {
+      if (!doc || doc.ownerId !== requesterId) {
         await appendAuditLogTx(tx, {
           actorId: requesterId,
           eventType: AuditEventType.UNAUTHORIZED_ACCESS,
-          documentId: doc.id,
-          documentOwnerId: doc.ownerId,
-          idempotencyKey: unauthorizedScopedKey,
+          documentId: doc?.id ?? null,
+          documentOwnerId: doc?.ownerId ?? null,
           metadata: {
             action: 'DELETE_DOCUMENT',
-            originalName: doc.originalName,
-            reason: 'NON_OWNER_DELETE_BLOCKED',
+            requestedId: documentId,
+            ...(doc
+              ? {
+                  originalName: doc.originalName,
+                  reason: 'NON_OWNER_DELETE_BLOCKED',
+                }
+              : {
+                  reason: 'RESOURCE_NOT_FOUND_OR_DENIED',
+                }),
           },
         });
         return {

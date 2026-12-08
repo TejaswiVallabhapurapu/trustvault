@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { AlertBanner } from '../components/AlertBanner';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EmptyState } from '../components/EmptyState';
@@ -15,12 +15,71 @@ import {
 import type { DocumentItem, DocumentPermissionItem, PermissionLevel } from '../types';
 import { formatDateTime } from '../utils/format';
 
+export interface PermissionTargetResolution {
+  selectedDocId: string;
+  shouldFetchPermissions: boolean;
+  nonOwnerRouteNotice: string | null;
+  shouldRedirectToOverview: boolean;
+}
+
+export const NON_OWNER_PERMISSION_NOTICE =
+  'Only document owners can view or manage the permission ledger for that document.';
+
+/**
+ * Resolves which document (if any) the permission ledger should load after fetching
+ * the authenticated user's owned documents. Never permits fetching permissions for
+ * a `routeDocId` that is not in `ownedDocs`.
+ */
+export function resolveManagedDocumentTarget(
+  ownedDocs: ReadonlyArray<Pick<DocumentItem, 'id'>>,
+  routeDocId?: string
+): PermissionTargetResolution {
+  if (routeDocId) {
+    const isOwned = ownedDocs.some((doc) => doc.id === routeDocId);
+    if (isOwned) {
+      return {
+        selectedDocId: routeDocId,
+        shouldFetchPermissions: true,
+        nonOwnerRouteNotice: null,
+        shouldRedirectToOverview: false,
+      };
+    }
+
+    const fallbackDocId = ownedDocs.length > 0 ? ownedDocs[0].id : '';
+    return {
+      selectedDocId: fallbackDocId,
+      shouldFetchPermissions: Boolean(fallbackDocId),
+      nonOwnerRouteNotice: NON_OWNER_PERMISSION_NOTICE,
+      shouldRedirectToOverview: true,
+    };
+  }
+
+  if (ownedDocs.length > 0) {
+    return {
+      selectedDocId: ownedDocs[0].id,
+      shouldFetchPermissions: true,
+      nonOwnerRouteNotice: null,
+      shouldRedirectToOverview: false,
+    };
+  }
+
+  return {
+    selectedDocId: '',
+    shouldFetchPermissions: false,
+    nonOwnerRouteNotice: null,
+    shouldRedirectToOverview: false,
+  };
+}
+
 export function ManagePermissionsPage() {
   const { id: routeDocId } = useParams<{ id?: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
+  const initialNotice =
+    (location.state as { ownershipNotice?: string } | null)?.ownershipNotice ?? null;
 
   const [myDocs, setMyDocs] = useState<DocumentItem[]>([]);
-  const [selectedDocId, setSelectedDocId] = useState<string>(routeDocId || '');
+  const [selectedDocId, setSelectedDocId] = useState<string>('');
   const [permissions, setPermissions] = useState<DocumentPermissionItem[]>([]);
   const [loadingDocs, setLoadingDocs] = useState(true);
   const [loadingPerms, setLoadingPerms] = useState(false);
@@ -34,22 +93,47 @@ export function ManagePermissionsPage() {
 
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [ownershipNotice, setOwnershipNotice] = useState<string | null>(initialNotice);
+
+  useEffect(() => {
+    const stateNotice =
+      (location.state as { ownershipNotice?: string } | null)?.ownershipNotice ?? null;
+    if (stateNotice) {
+      setOwnershipNotice(stateNotice);
+    }
+  }, [location.state]);
 
   useEffect(() => {
     let active = true;
     async function loadOwned() {
       setLoadingDocs(true);
+      setError(null);
       try {
         const docs = await apiListMyDocuments();
         if (!active) return;
         setMyDocs(docs);
-        if (routeDocId) {
-          setSelectedDocId(routeDocId);
-        } else if (docs.length > 0) {
-          setSelectedDocId(docs[0].id);
+
+        const resolution = resolveManagedDocumentTarget(docs, routeDocId);
+        if (resolution.shouldRedirectToOverview) {
+          setSelectedDocId('');
+          setPermissions([]);
+          setOwnershipNotice(resolution.nonOwnerRouteNotice);
+          navigate('/permissions', {
+            replace: true,
+            state: { ownershipNotice: resolution.nonOwnerRouteNotice },
+          });
+          return;
+        }
+
+        setSelectedDocId(resolution.selectedDocId);
+        if (!resolution.shouldFetchPermissions) {
+          setPermissions([]);
         }
       } catch (err) {
         if (!active) return;
+        setMyDocs([]);
+        setSelectedDocId('');
+        setPermissions([]);
         setError(extractApiError(err, 'Unable to load your documents.'));
       } finally {
         if (active) setLoadingDocs(false);
@@ -59,7 +143,7 @@ export function ManagePermissionsPage() {
     return () => {
       active = false;
     };
-  }, [routeDocId]);
+  }, [routeDocId, navigate]);
 
   const loadPermissions = useCallback(async (docId: string) => {
     if (!docId) {
@@ -80,10 +164,15 @@ export function ManagePermissionsPage() {
   }, []);
 
   useEffect(() => {
-    if (selectedDocId) {
-      void loadPermissions(selectedDocId);
+    if (loadingDocs || !selectedDocId) {
+      return;
     }
-  }, [selectedDocId, loadPermissions]);
+    if (!myDocs.some((doc) => doc.id === selectedDocId)) {
+      setPermissions([]);
+      return;
+    }
+    void loadPermissions(selectedDocId);
+  }, [loadingDocs, selectedDocId, myDocs, loadPermissions]);
 
   const activeDoc = myDocs.find((d) => d.id === selectedDocId) || null;
 
@@ -170,6 +259,13 @@ export function ManagePermissionsPage() {
           </p>
         </div>
 
+        {ownershipNotice && (
+          <AlertBanner
+            variant="info"
+            message={ownershipNotice}
+            onDismiss={() => setOwnershipNotice(null)}
+          />
+        )}
         {error && <AlertBanner variant="error" message={error} onDismiss={() => setError(null)} />}
         {success && (
           <AlertBanner variant="success" message={success} onDismiss={() => setSuccess(null)} />

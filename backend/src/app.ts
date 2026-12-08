@@ -1,24 +1,29 @@
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
-import { env } from './config/env.js';
+import { env, permitsCrossSiteEmbedding } from './config/env.js';
 import { errorHandler } from './middleware/error.middleware.js';
 import {
   apiRateLimiter,
   createApiRateLimiter,
+  createAuditVerifyRateLimiter,
   createAuthRateLimiter,
+  createUploadRateLimiter,
 } from './middleware/rateLimit.middleware.js';
-import { securityHeaders } from './middleware/securityHeaders.middleware.js';
-import { auditRouter } from './routes/audit.routes.js';
+import { createSecurityHeaders, securityHeaders } from './middleware/securityHeaders.middleware.js';
+import { auditRouter, createAuditRouter } from './routes/audit.routes.js';
 import { authRouter, createAuthRouter } from './routes/auth.routes.js';
-import { documentRouter } from './routes/document.routes.js';
+import { createDocumentRouter, documentRouter } from './routes/document.routes.js';
 import { permissionRouter } from './routes/permission.routes.js';
 
 export interface CreateApiAppOptions {
   trustProxy?: boolean | number | string;
+  frameAncestors?: string;
   enableRateLimitInTest?: boolean;
   apiRateLimitMax?: number;
   authRateLimitMax?: number;
+  uploadRateLimitMax?: number;
+  auditVerifyRateLimitMax?: number;
 }
 
 export function createApiApp(options: CreateApiAppOptions = {}): express.Express {
@@ -26,10 +31,18 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
 
   const resolvedTrustProxy =
     options.trustProxy !== undefined ? options.trustProxy : env.trustProxy;
+  const resolvedFrameAncestors =
+    options.frameAncestors !== undefined ? options.frameAncestors : env.frameAncestors;
+
   app.set('trust proxy', resolvedTrustProxy);
+  app.set('trustvault:crossSiteCookies', permitsCrossSiteEmbedding(resolvedFrameAncestors));
   app.disable('x-powered-by');
 
-  app.use(securityHeaders);
+  app.use(
+    options.frameAncestors !== undefined
+      ? createSecurityHeaders({ frameAncestors: resolvedFrameAncestors })
+      : securityHeaders
+  );
 
   app.use(
     cors({
@@ -97,6 +110,26 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
         )
       : authRouter;
 
+  const activeDocumentRouter =
+    options.enableRateLimitInTest || options.uploadRateLimitMax !== undefined
+      ? createDocumentRouter(
+          createUploadRateLimiter({
+            max: options.uploadRateLimitMax,
+            skipInTest: !options.enableRateLimitInTest,
+          })
+        )
+      : documentRouter;
+
+  const activeAuditRouter =
+    options.enableRateLimitInTest || options.auditVerifyRateLimitMax !== undefined
+      ? createAuditRouter(
+          createAuditVerifyRateLimiter({
+            max: options.auditVerifyRateLimitMax,
+            skipInTest: !options.enableRateLimitInTest,
+          })
+        )
+      : auditRouter;
+
   app.use('/api', activeApiLimiter);
 
   app.get('/api/health', (_req, res) => {
@@ -104,9 +137,9 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
   });
 
   app.use('/api/auth', activeAuthRouter);
-  app.use('/api/documents', documentRouter);
+  app.use('/api/documents', activeDocumentRouter);
   app.use('/api/permissions', permissionRouter);
-  app.use('/api/audit-logs', auditRouter);
+  app.use('/api/audit-logs', activeAuditRouter);
 
   // 404 handler strictly for unknown /api/* routes (does not interfere with SPA fallback)
   app.use('/api', (_req, res) => {

@@ -1,11 +1,11 @@
 import { env } from './config/env.js';
 import { initDatabasePragmas } from './config/prisma.js';
-import { getStorageDir } from './config/storage.js';
+import { hardenStoragePermissions } from './config/storage.js';
 import { createApiApp } from './app.js';
 
 async function startBackendServer() {
   await initDatabasePragmas();
-  getStorageDir();
+  hardenStoragePermissions();
 
   const app = createApiApp();
   const port = env.backendPort;

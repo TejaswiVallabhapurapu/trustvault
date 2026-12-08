@@ -119,13 +119,23 @@ export async function changePasswordController(
 ): Promise<void> {
   try {
     const parsed = changePasswordSchema.parse(req.body);
-    await changeUserPassword(
+    const rotated = await changeUserPassword(
       req.auth!.user.id,
       req.auth!.session.id,
       parsed.currentPassword,
-      parsed.newPassword
+      parsed.newPassword,
+      {
+        userAgent: req.get('user-agent'),
+        ipAddress: req.ip,
+      }
     );
-    res.status(200).json({ updated: true });
+    setSessionCookie(req, res, rotated.sessionToken, rotated.expiresAt);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({
+      updated: true,
+      csrfToken: rotated.csrfToken,
+      sessionExpiresAt: rotated.expiresAt.toISOString(),
+    });
   } catch (err) {
     next(err);
   }

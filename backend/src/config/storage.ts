@@ -15,11 +15,65 @@ export type VerifiedFileReadResult =
   | { ok: true; buffer: Buffer; actualSha256: string }
   | { ok: false; reason: FileIntegrityFailureReason; actualSha256?: string };
 
+const UUID_STORAGE_FILE_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[a-z0-9]{1,10}$/i;
+
+/**
+ * Safely tightens POSIX permissions on a non-symlink file or directory without
+ * crashing on platforms/mounts where chmod is unsupported (e.g., Windows, read-only FS).
+ */
+export function enforceRestrictivePosixMode(targetPath: string, mode: number): boolean {
+  if (process.platform === 'win32') {
+    return false;
+  }
+
+  try {
+    const stat = fs.lstatSync(targetPath);
+    if (stat.isSymbolicLink()) {
+      return false;
+    }
+    if ((stat.mode & 0o777) !== mode) {
+      fs.chmodSync(targetPath, mode);
+    }
+    return true;
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'EPERM' || code === 'EROFS' || code === 'ENOTSUP') {
+      return false;
+    }
+    throw err;
+  }
+}
+
+export function hardenStoragePermissions(storageDirPath?: string): string {
+  const dir = path.resolve(storageDirPath || process.env.STORAGE_DIR || env.storageDir);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  enforceRestrictivePosixMode(dir, 0o700);
+
+  if (process.platform !== 'win32') {
+    try {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.isFile() && !entry.isSymbolicLink() && UUID_STORAGE_FILE_RE.test(entry.name)) {
+          enforceRestrictivePosixMode(path.join(dir, entry.name), 0o600);
+        }
+      }
+    } catch {
+      // Directory listing failure will surface naturally on file operations
+    }
+  }
+
+  return dir;
+}
+
 export function getStorageDir(): string {
   const dir = path.resolve(process.env.STORAGE_DIR || env.storageDir);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
+  enforceRestrictivePosixMode(dir, 0o700);
   return dir;
 }
 

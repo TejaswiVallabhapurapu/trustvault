@@ -98,6 +98,19 @@ export function errorHandler(
     return;
   }
 
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === 'P2002'
+  ) {
+    res.status(409).json({
+      error: 'A conflicting record already exists.',
+      code: 'RESOURCE_CONFLICT',
+    });
+    return;
+  }
+
   console.error('[TrustVault Error]', err);
   res.status(500).json({
     error: 'An unexpected server error occurred.',

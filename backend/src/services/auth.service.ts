@@ -45,6 +45,15 @@ export function toSafeUser(user: {
   };
 }
 
+function isPrismaUniqueConstraintError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === 'P2002'
+  );
+}
+
 export async function registerUser(input: {
   name: string;
   email: string;
@@ -54,53 +63,71 @@ export async function registerUser(input: {
 }) {
   const normalizedEmail = input.email.trim().toLowerCase();
 
-  const existing = await prisma.user.findUnique({
-    where: { email: normalizedEmail },
-    select: { id: true },
-  });
-
-  if (existing) {
-    throw new AppError(409, 'EMAIL_EXISTS', 'An account with this email address already exists.');
-  }
-
+  // Always compute password hash before checking/inserting to avoid fast-fail timing
+  // differences and eliminate check-then-insert TOCTOU races under concurrent signups.
   const passwordHash = await bcrypt.hash(input.password, env.bcryptRounds);
   const rawToken = generateSecureToken(32);
   const tokenHash = sha256Hex(rawToken);
   const csrfToken = generateSecureToken(24);
   const expiresAt = new Date(Date.now() + env.sessionTtlMs);
 
-  const result = await withAuditWriteLock(() =>
-    prisma.$transaction(async (tx) => {
-      const user = await tx.user.create({
-        data: {
-          name: input.name.trim(),
-          email: normalizedEmail,
-          passwordHash,
-        },
-      });
+  let result: {
+    user: {
+      id: string;
+      email: string;
+      name: string;
+      createdAt: Date;
+      updatedAt: Date;
+    };
+    session: {
+      csrfToken: string;
+      expiresAt: Date;
+    };
+  };
 
-      const session = await tx.session.create({
-        data: {
-          userId: user.id,
-          tokenHash,
-          csrfToken,
-          userAgent: input.userAgent?.slice(0, 255) || null,
-          ipAddress: input.ipAddress?.slice(0, 64) || null,
-          expiresAt,
-        },
-      });
+  try {
+    result = await withAuditWriteLock(() =>
+      prisma.$transaction(async (tx) => {
+        const user = await tx.user.create({
+          data: {
+            name: input.name.trim(),
+            email: normalizedEmail,
+            passwordHash,
+          },
+        });
 
-      await appendAuditLogTx(tx, {
-        actorId: user.id,
-        eventType: AuditEventType.USER_REGISTER,
-        metadata: {
-          email: user.email,
-        },
-      });
+        const session = await tx.session.create({
+          data: {
+            userId: user.id,
+            tokenHash,
+            csrfToken,
+            userAgent: input.userAgent?.slice(0, 255) || null,
+            ipAddress: input.ipAddress?.slice(0, 64) || null,
+            expiresAt,
+          },
+        });
 
-      return { user, session };
-    })
-  );
+        await appendAuditLogTx(tx, {
+          actorId: user.id,
+          eventType: AuditEventType.USER_REGISTER,
+          metadata: {
+            email: user.email,
+          },
+        });
+
+        return { user, session };
+      })
+    );
+  } catch (err: unknown) {
+    if (isPrismaUniqueConstraintError(err)) {
+      throw new AppError(
+        409,
+        'REGISTRATION_UNAVAILABLE',
+        'Unable to complete registration with the provided details. Try signing in instead.'
+      );
+    }
+    throw err;
+  }
 
   return {
     user: toSafeUser(result.user),
@@ -246,7 +273,8 @@ export async function changeUserPassword(
   userId: string,
   currentSessionId: string,
   currentPassword: string,
-  newPassword: string
+  newPassword: string,
+  context?: { userAgent?: string; ipAddress?: string }
 ) {
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) {
@@ -259,31 +287,59 @@ export async function changeUserPassword(
   }
 
   const newHash = await bcrypt.hash(newPassword, env.bcryptRounds);
+  const rawToken = generateSecureToken(32);
+  const tokenHash = sha256Hex(rawToken);
+  const csrfToken = generateSecureToken(24);
+  const expiresAt = new Date(Date.now() + env.sessionTtlMs);
 
-  await withAuditWriteLock(() =>
+  const replacementSession = await withAuditWriteLock(() =>
     prisma.$transaction(async (tx) => {
       await tx.user.update({
         where: { id: userId },
         data: { passwordHash: newHash },
       });
 
-      // Revoke all other active sessions on password change
-      await tx.session.updateMany({
+      // Revoke ALL existing active sessions (including the current session) atomically
+      const revoked = await tx.session.updateMany({
         where: {
           userId,
-          id: { not: currentSessionId },
           revokedAt: null,
         },
         data: { revokedAt: new Date() },
       });
 
+      const createdSession = await tx.session.create({
+        data: {
+          userId,
+          tokenHash,
+          csrfToken,
+          userAgent: context?.userAgent?.slice(0, 255) || null,
+          ipAddress: context?.ipAddress?.slice(0, 64) || null,
+          expiresAt,
+        },
+      });
+
       await appendAuditLogTx(tx, {
         actorId: userId,
         eventType: AuditEventType.PASSWORD_CHANGE,
-        metadata: { revokedOtherSessions: true },
+        metadata: {
+          revokedSessionsCount: revoked.count,
+          revokedOtherSessions: true,
+          sessionRotated: true,
+          previousSessionId: currentSessionId,
+          rotatedSessionId: createdSession.id,
+        },
       });
+
+      return createdSession;
     })
   );
+
+  return {
+    sessionToken: rawToken,
+    csrfToken: replacementSession.csrfToken,
+    expiresAt: replacementSession.expiresAt,
+  };
 }
 
 export async function getUserDashboardStats(userId: string) {

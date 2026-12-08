@@ -87,12 +87,9 @@ export interface AuditLogItem {
 
 export interface AuditChainVerification {
   valid: boolean;
-  totalEvents: number;
+  status: 'VERIFIED' | 'TAMPERING_DETECTED';
   checkedAt: string;
-  latestHash: string;
-  firstInvalidSequence?: number;
-  firstInvalidId?: string;
-  reason?: string;
+  message: string;
 }
 
 export interface DashboardStats {

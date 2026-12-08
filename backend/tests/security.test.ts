@@ -28,12 +28,27 @@ execSync(
 );
 
 const { createApiApp } = await import('../src/app.js');
-const { env, isLoopbackHost, parseBcryptRounds, parseTrustProxy, resolveFrameAncestors } =
-  await import('../src/config/env.js');
-const { prisma, initDatabasePragmas, AUDIT_IMMUTABILITY_TRIGGER_STATEMENTS } = await import(
-  '../src/config/prisma.js'
+const {
+  env,
+  isLoopbackHost,
+  parseBcryptRounds,
+  parseMaxFileSizeBytes,
+  parsePort,
+  parseSessionCookieName,
+  parseSessionTtlHours,
+  parseTrustProxy,
+  permitsCrossSiteEmbedding,
+  resolveFrameAncestors,
+} = await import('../src/config/env.js');
+const {
+  prisma,
+  initDatabasePragmas,
+  hardenDatabaseFilePermissions,
+  AUDIT_IMMUTABILITY_TRIGGER_STATEMENTS,
+} = await import('../src/config/prisma.js');
+const { hardenStoragePermissions, resolveSafeStoragePath } = await import(
+  '../src/config/storage.js'
 );
-const { resolveSafeStoragePath } = await import('../src/config/storage.js');
 const {
   API_CONTENT_SECURITY_POLICY,
   buildSpaContentSecurityPolicy,
@@ -580,10 +595,16 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
   });
 
   it('14. Audit-chain verification succeeds cleanly and detects database tampering (G5)', async () => {
-    // Verify chain is valid before tampering
+    // Verify chain is valid before tampering (HTTP endpoint returns sanitized F8 status)
     const initialVerifyRes = await alice.agent.get('/api/audit-logs/verify').expect(200);
     expect(initialVerifyRes.body.verification.valid).toBe(true);
-    expect(initialVerifyRes.body.verification.totalEvents).toBeGreaterThan(5);
+    expect(initialVerifyRes.body.verification.status).toBe('VERIFIED');
+    expect(initialVerifyRes.body.verification.totalEvents).toBeUndefined();
+    expect(initialVerifyRes.body.verification.latestHash).toBeUndefined();
+
+    const internalInitial = await verifyAuditChain();
+    expect(internalInitial.valid).toBe(true);
+    expect(internalInitial.totalEvents).toBeGreaterThan(5);
 
     // Pick a middle audit entry
     const targetEntry = await prisma.auditLog.findFirst({
@@ -611,8 +632,14 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
 
       const tamperedVerifyRes = await alice.agent.get('/api/audit-logs/verify').expect(200);
       expect(tamperedVerifyRes.body.verification.valid).toBe(false);
-      expect(tamperedVerifyRes.body.verification.firstInvalidSequence).toBe(2);
-      expect(tamperedVerifyRes.body.verification.reason).toContain('Tampered payload');
+      expect(tamperedVerifyRes.body.verification.status).toBe('TAMPERING_DETECTED');
+      expect(tamperedVerifyRes.body.verification.firstInvalidSequence).toBeUndefined();
+      expect(tamperedVerifyRes.body.verification.firstInvalidId).toBeUndefined();
+
+      const internalTampered = await verifyAuditChain();
+      expect(internalTampered.valid).toBe(false);
+      expect(internalTampered.firstInvalidSequence).toBe(2);
+      expect(internalTampered.reason).toContain('Tampered payload');
 
       // Restore original metadata
       await prisma.$executeRawUnsafe(
@@ -716,7 +743,7 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
     });
     expect(charliePerm).toBeNull();
 
-    // Verify every unauthorized attempt persisted in AuditLog (and retried share did not duplicate)
+    // Verify every unauthorized attempt persisted in AuditLog (including repeated attempts with same Idempotency-Key)
     const persistedUnauthLogs = await prisma.auditLog.findMany({
       where: {
         documentId: docId,
@@ -728,7 +755,7 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
     const actions = persistedUnauthLogs.map(
       (entry) => (JSON.parse(entry.metadata) as { action?: string }).action
     );
-    expect(actions.filter((a) => a === 'SHARE_DOCUMENT')).toHaveLength(1);
+    expect(actions.filter((a) => a === 'SHARE_DOCUMENT')).toHaveLength(2);
     expect(actions.filter((a) => a === 'UPDATE_PERMISSION')).toHaveLength(1);
     expect(actions.filter((a) => a === 'REVOKE_PERMISSION')).toHaveLength(1);
     expect(actions.filter((a) => a === 'DELETE_DOCUMENT')).toHaveLength(2);
@@ -1112,7 +1139,7 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
     expect(chainResult.valid).toBe(true);
   });
 
-  it('22. Repeated unauthorized updatePermission, revokePermission, and deleteDocument retries with same Idempotency-Key do not duplicate audit entries', async () => {
+  it('22. Repeated unauthorized updatePermission, revokePermission, and deleteDocument attempts with same Idempotency-Key ALWAYS record distinct UNAUTHORIZED_ACCESS entries', async () => {
     const uploadRes = await alice.agent
       .post('/api/documents')
       .set('X-CSRF-Token', alice.csrfToken)
@@ -1170,16 +1197,16 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
     expect(dbPerm?.permission).toBe('VIEW');
     expect(dbPerm?.revokedAt).toBeNull();
 
-    // Verify exactly 1 UNAUTHORIZED_ACCESS entry per retried action
+    // Verify EVERY unauthorized attempt recorded a distinct UNAUTHORIZED_ACCESS entry (no suppression)
     const unauthLogs = await prisma.auditLog.findMany({
       where: { documentId: docId, eventType: 'UNAUTHORIZED_ACCESS' },
     });
     const actions = unauthLogs.map(
       (entry) => (JSON.parse(entry.metadata) as { action?: string }).action
     );
-    expect(actions.filter((a) => a === 'UPDATE_PERMISSION')).toHaveLength(1);
-    expect(actions.filter((a) => a === 'REVOKE_PERMISSION')).toHaveLength(1);
-    expect(actions.filter((a) => a === 'DELETE_DOCUMENT')).toHaveLength(1);
+    expect(actions.filter((a) => a === 'UPDATE_PERMISSION')).toHaveLength(2);
+    expect(actions.filter((a) => a === 'REVOKE_PERMISSION')).toHaveLength(2);
+    expect(actions.filter((a) => a === 'DELETE_DOCUMENT')).toHaveLength(2);
 
     const chainResult = await verifyAuditChain();
     expect(chainResult.valid).toBe(true);
@@ -1922,7 +1949,7 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
     expect(directCookie).toContain('SameSite=Lax');
     expect(directCookie).not.toContain('SameSite=None');
 
-    // 2) Trusted proxy with X-Forwarded-Proto: https sets Secure + SameSite=None + Partitioned
+    // 2) Trusted proxy with X-Forwarded-Proto: https sets Secure + SameSite=Lax on standalone deployments (F5)
     const proxiedHttpsRes = await request(proxiedApp)
       .post('/api/auth/login')
       .set('X-Forwarded-Proto', 'https')
@@ -1930,7 +1957,9 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
       .expect(200);
     const proxiedCookie = String(proxiedHttpsRes.headers['set-cookie']);
     expect(proxiedCookie).toContain('Secure');
-    expect(proxiedCookie).toContain('SameSite=None');
+    expect(proxiedCookie).toContain('SameSite=Lax');
+    expect(proxiedCookie).not.toContain('SameSite=None');
+    expect(proxiedCookie).not.toContain('Partitioned');
 
     // 3) Multi-value X-Forwarded-Proto uses rightmost proxy value (attacker prepended 'https', proxy appended 'http')
     const spoofMultiProtoRes = await request(proxiedApp)
@@ -1938,7 +1967,9 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
       .set('X-Forwarded-Proto', 'https, http')
       .send({ email: alice.user.email, password: 'SecurePass123' })
       .expect(200);
-    expect(String(spoofMultiProtoRes.headers['set-cookie'])).toContain('SameSite=Lax');
+    const multiProtoCookie = String(spoofMultiProtoRes.headers['set-cookie']);
+    expect(multiProtoCookie).toContain('SameSite=Lax');
+    expect(multiProtoCookie).not.toContain('Secure');
 
     // 4) Cross-scheme Origin rejection: HTTP Origin MUST be rejected for HTTPS host behind trusted proxy
     const crossSchemeRes = await request(proxiedApp)
@@ -2306,24 +2337,27 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
       .expect(201);
     const pwCsrf = pwReg.body.csrfToken;
 
-    // 1st change-password (legitimate) succeeds (uses slot 2 of 3)
-    await pwAgent
+    // 1st change-password (legitimate) succeeds and rotates session + CSRF token (uses slot 2 of 3)
+    const firstChangeRes = await pwAgent
       .post('/api/auth/change-password')
       .set('X-CSRF-Token', pwCsrf)
       .send({ currentPassword: 'OldPassword123', newPassword: 'NewPassword456' })
       .expect(200);
+    const rotatedCsrf = firstChangeRes.body.csrfToken as string;
+    expect(rotatedCsrf).toBeTruthy();
+    expect(rotatedCsrf).not.toBe(pwCsrf);
 
-    // 2nd change-password (wrong current password) hits 400 (uses slot 3 of 3)
+    // 2nd change-password (wrong current password) with rotated CSRF hits 400 (uses slot 3 of 3)
     await pwAgent
       .post('/api/auth/change-password')
-      .set('X-CSRF-Token', pwCsrf)
+      .set('X-CSRF-Token', rotatedCsrf)
       .send({ currentPassword: 'WrongPassword999', newPassword: 'AnotherPassword789' })
       .expect(400);
 
     // 3rd attempt exceeds authRateLimitMax -> 429 RATE_LIMIT_EXCEEDED
     const changePw429 = await pwAgent
       .post('/api/auth/change-password')
-      .set('X-CSRF-Token', pwCsrf)
+      .set('X-CSRF-Token', rotatedCsrf)
       .send({ currentPassword: 'NewPassword456', newPassword: 'AnotherPassword789' })
       .expect(429);
     expect(changePw429.body.code).toBe('RATE_LIMIT_EXCEEDED');
@@ -2394,6 +2428,7 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
     expect(untrustedCookies.some((c) => c.includes('Secure'))).toBe(false);
 
     // 3) Conversely, when trust proxy matches the connecting peer ('loopback'), legitimate proxy headers ARE honored
+    //    and standalone HTTPS deployments default strictly to Secure; SameSite=Lax (no SameSite=None).
     const loopbackProxyApp = createApiApp({ trustProxy: 'loopback' });
     const trustedProxyLogin = await request(loopbackProxyApp)
       .post('/api/auth/login')
@@ -2403,9 +2438,11 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
       .send({ email: alice.user.email, password: 'SecurePass123' })
       .expect(200);
     const trustedCookies = ([] as string[]).concat(trustedProxyLogin.headers['set-cookie'] ?? []);
-    expect(trustedCookies.some((c) => c.includes('Secure') && c.includes('SameSite=None'))).toBe(
-      true
-    );
+    expect(
+      trustedCookies.some(
+        (c) => c.includes('Secure') && c.includes('SameSite=Lax') && !c.includes('SameSite=None')
+      )
+    ).toBe(true);
 
     // Even behind a trusted loopback proxy, cross-scheme HTTP Origin against HTTPS X-Forwarded-Proto is rejected
     await request(loopbackProxyApp)
@@ -2535,5 +2572,1404 @@ describe('TrustVault Mandatory Security Guarantees (G1–G5)', () => {
     // Final audit chain verification across the entire test suite
     const finalChain = await verifyAuditChain();
     expect(finalChain.valid).toBe(true);
+  });
+
+  // --- Phase 3A Mandatory Security Remediation Regression Tests (F1 - F4) ---
+
+  it('40. [F1] DOCUMENT_VIEW, DOCUMENT_DOWNLOAD, and UNAUTHORIZED_ACCESS can never be suppressed by Idempotency-Key while mutation idempotency remains intact', async () => {
+    const uploadKey = 'f1-upload-idem-key';
+    const upload1 = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .set('Idempotency-Key', uploadKey)
+      .attach('file', Buffer.from('Phase 3A F1 audit completeness payload'), {
+        filename: 'f1-audit-target.txt',
+        contentType: 'text/plain',
+      })
+      .expect(201);
+
+    // Retrying legitimate upload mutation with identical Idempotency-Key replays without duplicating doc or audit
+    const upload2 = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .set('Idempotency-Key', uploadKey)
+      .attach('file', Buffer.from('Phase 3A F1 audit completeness payload'), {
+        filename: 'f1-audit-target.txt',
+        contentType: 'text/plain',
+      })
+      .expect(201);
+
+    expect(upload2.body.document.id).toBe(upload1.body.document.id);
+    const docId = upload1.body.document.id;
+    expect(
+      await prisma.auditLog.count({
+        where: { documentId: docId, eventType: 'DOCUMENT_UPLOAD' },
+      })
+    ).toBe(1);
+
+    // Share with Bob (DOWNLOAD) using Idempotency-Key and verify retry does not duplicate
+    const shareKey = 'f1-share-idem-key';
+    const share1 = await alice.agent
+      .post(`/api/documents/${docId}/share`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .set('Idempotency-Key', shareKey)
+      .send({ recipientEmail: bob.user.email, permission: 'DOWNLOAD' })
+      .expect(201);
+    const share2 = await alice.agent
+      .post(`/api/documents/${docId}/share`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .set('Idempotency-Key', shareKey)
+      .send({ recipientEmail: bob.user.email, permission: 'DOWNLOAD' })
+      .expect(201);
+    expect(share2.body.permission.id).toBe(share1.body.permission.id);
+    const permissionId = share1.body.permission.id;
+    expect(
+      await prisma.auditLog.count({
+        where: { documentId: docId, eventType: 'DOCUMENT_SHARE' },
+      })
+    ).toBe(1);
+
+    // Repeated DOCUMENT_VIEW with identical Idempotency-Key MUST create 3 distinct audit rows
+    const staticViewKey = 'f1-suppress-view-attempt';
+    for (let i = 0; i < 3; i++) {
+      const viewRes = await bob.agent
+        .get(`/api/documents/${docId}/view`)
+        .set('Idempotency-Key', staticViewKey)
+        .expect(200);
+      expect(viewRes.text).toContain('Phase 3A F1 audit completeness payload');
+    }
+    expect(
+      await prisma.auditLog.count({
+        where: { documentId: docId, actorId: bob.user.id, eventType: 'DOCUMENT_VIEW' },
+      })
+    ).toBe(3);
+
+    // Repeated DOCUMENT_DOWNLOAD with identical Idempotency-Key MUST create 3 distinct audit rows
+    const staticDownloadKey = 'f1-suppress-download-attempt';
+    for (let i = 0; i < 3; i++) {
+      const dlRes = await bob.agent
+        .get(`/api/documents/${docId}/download`)
+        .set('Idempotency-Key', staticDownloadKey)
+        .expect(200);
+      expect(dlRes.text).toContain('Phase 3A F1 audit completeness payload');
+    }
+    expect(
+      await prisma.auditLog.count({
+        where: { documentId: docId, actorId: bob.user.id, eventType: 'DOCUMENT_DOWNLOAD' },
+      })
+    ).toBe(3);
+
+    // Repeated UNAUTHORIZED_ACCESS attempts with identical Idempotency-Key MUST all be logged
+    const staticUnauthKey = 'f1-suppress-unauth-attempt';
+    for (let i = 0; i < 2; i++) {
+      await charlie.agent
+        .get(`/api/documents/${docId}/view`)
+        .set('Idempotency-Key', staticUnauthKey)
+        .expect(404);
+      await charlie.agent
+        .post(`/api/documents/${docId}/share`)
+        .set('X-CSRF-Token', charlie.csrfToken)
+        .set('Idempotency-Key', staticUnauthKey)
+        .send({ recipientEmail: bob.user.email, permission: 'VIEW' })
+        .expect(404);
+      await charlie.agent
+        .patch(`/api/permissions/${permissionId}`)
+        .set('X-CSRF-Token', charlie.csrfToken)
+        .set('Idempotency-Key', staticUnauthKey)
+        .send({ permission: 'VIEW' })
+        .expect(404);
+      await charlie.agent
+        .delete(`/api/permissions/${permissionId}`)
+        .set('X-CSRF-Token', charlie.csrfToken)
+        .set('Idempotency-Key', staticUnauthKey)
+        .expect(404);
+      await charlie.agent
+        .delete(`/api/documents/${docId}`)
+        .set('X-CSRF-Token', charlie.csrfToken)
+        .set('Idempotency-Key', staticUnauthKey)
+        .expect(404);
+    }
+
+    const charlieUnauthCount = await prisma.auditLog.count({
+      where: { documentId: docId, actorId: charlie.user.id, eventType: 'UNAUTHORIZED_ACCESS' },
+    });
+    expect(charlieUnauthCount).toBe(10);
+
+    // Legitimate permission update, revoke, and document delete retries remain idempotent via IdempotencyRecord
+    const updateKey = 'f1-update-perm-idem';
+    await alice.agent
+      .patch(`/api/permissions/${permissionId}`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .set('Idempotency-Key', updateKey)
+      .send({ permission: 'VIEW' })
+      .expect(200);
+    await alice.agent
+      .patch(`/api/permissions/${permissionId}`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .set('Idempotency-Key', updateKey)
+      .send({ permission: 'VIEW' })
+      .expect(200);
+    expect(
+      await prisma.auditLog.count({
+        where: { documentId: docId, eventType: 'PERMISSION_UPDATE' },
+      })
+    ).toBe(1);
+
+    const revokeKey = 'f1-revoke-perm-idem';
+    await alice.agent
+      .delete(`/api/permissions/${permissionId}`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .set('Idempotency-Key', revokeKey)
+      .expect(200);
+    await alice.agent
+      .delete(`/api/permissions/${permissionId}`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .set('Idempotency-Key', revokeKey)
+      .expect(200);
+    expect(
+      await prisma.auditLog.count({
+        where: { documentId: docId, eventType: 'ACCESS_REVOKE' },
+      })
+    ).toBe(1);
+
+    const deleteKey = 'f1-delete-doc-idem';
+    const del1 = await alice.agent
+      .delete(`/api/documents/${docId}`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .set('Idempotency-Key', deleteKey)
+      .expect(200);
+    const del2 = await alice.agent
+      .delete(`/api/documents/${docId}`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .set('Idempotency-Key', deleteKey)
+      .expect(200);
+    expect(del2.body).toEqual(del1.body);
+    expect(
+      await prisma.auditLog.count({
+        where: { documentId: docId, eventType: 'DOCUMENT_DELETE' },
+      })
+    ).toBe(1);
+
+    const chainResult = await verifyAuditChain();
+    expect(chainResult.valid).toBe(true);
+  });
+
+  it('41. [F2] Authenticated non-owner cannot distinguish existing vs nonexistent cross-tenant documents or permissions via HTTP responses or their own audit logs', async () => {
+    const prober = await registerTestUser('Oracle Prober', 'f2-prober@trustvault.local', 'ProberPass123');
+    const secretFilename = 'f2-confidential-roadmap.txt';
+
+    const uploadRes = await alice.agent
+      .post('/api/documents')
+      .set('X-CSRF-Token', alice.csrfToken)
+      .attach('file', Buffer.from('Cross-tenant oracle protection target'), {
+        filename: secretFilename,
+        contentType: 'text/plain',
+      })
+      .expect(201);
+    const realDocId = uploadRes.body.document.id as string;
+    const fakeDocId = '00000000-0000-4000-8000-00000000f201';
+
+    const shareRes = await alice.agent
+      .post(`/api/documents/${realDocId}/share`)
+      .set('X-CSRF-Token', alice.csrfToken)
+      .send({ recipientEmail: bob.user.email, permission: 'VIEW' })
+      .expect(201);
+    const realPermId = shareRes.body.permission.id as string;
+    const fakePermId = '00000000-0000-4000-8000-00000000f202';
+
+    // Run identical pairs of mutation & read probes against existing vs nonexistent resources
+    const docDeleteReal = await prober.agent
+      .delete(`/api/documents/${realDocId}`)
+      .set('X-CSRF-Token', prober.csrfToken)
+      .expect(404);
+    const docDeleteFake = await prober.agent
+      .delete(`/api/documents/${fakeDocId}`)
+      .set('X-CSRF-Token', prober.csrfToken)
+      .expect(404);
+    expect(docDeleteReal.body).toEqual(docDeleteFake.body);
+
+    const docShareReal = await prober.agent
+      .post(`/api/documents/${realDocId}/share`)
+      .set('X-CSRF-Token', prober.csrfToken)
+      .send({ recipientEmail: bob.user.email, permission: 'VIEW' })
+      .expect(404);
+    const docShareFake = await prober.agent
+      .post(`/api/documents/${fakeDocId}/share`)
+      .set('X-CSRF-Token', prober.csrfToken)
+      .send({ recipientEmail: bob.user.email, permission: 'VIEW' })
+      .expect(404);
+    expect(docShareReal.body).toEqual(docShareFake.body);
+
+    const permPatchReal = await prober.agent
+      .patch(`/api/permissions/${realPermId}`)
+      .set('X-CSRF-Token', prober.csrfToken)
+      .send({ permission: 'DOWNLOAD' })
+      .expect(404);
+    const permPatchFake = await prober.agent
+      .patch(`/api/permissions/${fakePermId}`)
+      .set('X-CSRF-Token', prober.csrfToken)
+      .send({ permission: 'DOWNLOAD' })
+      .expect(404);
+    expect(permPatchReal.body).toEqual(permPatchFake.body);
+
+    const permRevokeReal = await prober.agent
+      .delete(`/api/permissions/${realPermId}`)
+      .set('X-CSRF-Token', prober.csrfToken)
+      .expect(404);
+    const permRevokeFake = await prober.agent
+      .delete(`/api/permissions/${fakePermId}`)
+      .set('X-CSRF-Token', prober.csrfToken)
+      .expect(404);
+    expect(permRevokeReal.body).toEqual(permRevokeFake.body);
+
+    // Inspect prober's own audit-log feed: existing and nonexistent probes MUST be indistinguishable
+    const proberLogsRes = await prober.agent
+      .get('/api/audit-logs?eventType=UNAUTHORIZED_ACCESS')
+      .expect(200);
+    expect(JSON.stringify(proberLogsRes.body)).not.toContain(secretFilename);
+    expect(JSON.stringify(proberLogsRes.body)).not.toContain(bob.user.email);
+
+    type AuditFeedEntry = {
+      eventType: string;
+      documentId: string | null;
+      documentName: string | null;
+      recipientId: string | null;
+      recipient: unknown;
+      metadata: Record<string, unknown>;
+    };
+
+    const proberLogs = proberLogsRes.body.logs as AuditFeedEntry[];
+    expect(proberLogs).toHaveLength(8);
+
+    const normalizeForOracleComparison = (entry: AuditFeedEntry) => ({
+      eventType: entry.eventType,
+      documentId: entry.documentId,
+      documentName: entry.documentName,
+      recipientId: entry.recipientId,
+      recipient: entry.recipient,
+      metadataKeys: Object.keys(entry.metadata).sort(),
+      action: entry.metadata.action,
+      reason: entry.metadata.reason,
+      originalName: entry.metadata.originalName,
+      permissionId: entry.metadata.permissionId,
+    });
+
+    const pairs: Array<[string, string, string]> = [
+      ['DELETE_DOCUMENT', realDocId, fakeDocId],
+      ['SHARE_DOCUMENT', realDocId, fakeDocId],
+      ['UPDATE_PERMISSION', realPermId, fakePermId],
+      ['REVOKE_PERMISSION', realPermId, fakePermId],
+    ];
+
+    for (const [action, realTarget, fakeTarget] of pairs) {
+      const realEntry = proberLogs.find(
+        (e) => e.metadata.action === action && e.metadata.requestedId === realTarget
+      );
+      const fakeEntry = proberLogs.find(
+        (e) => e.metadata.action === action && e.metadata.requestedId === fakeTarget
+      );
+      expect(realEntry).toBeDefined();
+      expect(fakeEntry).toBeDefined();
+      expect(normalizeForOracleComparison(realEntry!)).toEqual(
+        normalizeForOracleComparison(fakeEntry!)
+      );
+      expect(realEntry!.documentId).toBeNull();
+      expect(realEntry!.documentName).toBeNull();
+      expect(realEntry!.recipientId).toBeNull();
+      expect(realEntry!.recipient).toBeNull();
+      expect(realEntry!.metadata.reason).toBeUndefined();
+      expect(realEntry!.metadata.originalName).toBeUndefined();
+      expect(realEntry!.metadata.permissionId).toBeUndefined();
+    }
+
+    // Filtered audit query by documentId also reveals nothing to prober for either real or fake ID
+    const proberFilteredReal = await prober.agent
+      .get(`/api/audit-logs?documentId=${realDocId}`)
+      .expect(200);
+    const proberFilteredFake = await prober.agent
+      .get(`/api/audit-logs?documentId=${fakeDocId}`)
+      .expect(200);
+    expect(proberFilteredReal.body.logs).toEqual([]);
+    expect(proberFilteredFake.body.logs).toEqual([]);
+
+    // Document owner (Alice) STILL retains full forensic visibility for probes against her real document & permission
+    const aliceLogsRes = await alice.agent
+      .get(`/api/audit-logs?documentId=${realDocId}&eventType=UNAUTHORIZED_ACCESS`)
+      .expect(200);
+    const aliceUnauth = (aliceLogsRes.body.logs as AuditFeedEntry[]).filter(
+      (entry) => (entry as unknown as { actorId: string }).actorId === prober.user.id
+    );
+    expect(aliceUnauth).toHaveLength(4);
+    for (const entry of aliceUnauth) {
+      expect(entry.documentId).toBe(realDocId);
+      expect(entry.documentName).toBe(secretFilename);
+      expect(entry.metadata.originalName).toBe(secretFilename);
+      expect(typeof entry.metadata.reason).toBe('string');
+    }
+
+    const chainResult = await verifyAuditChain();
+    expect(chainResult.valid).toBe(true);
+  });
+
+  it('42. [F3] Startup environment validation rejects malformed numeric and cookie settings while preserving valid defaults and explicit configs', () => {
+    // Valid defaults
+    expect(parsePort(undefined, 3000, 'PORT')).toBe(3000);
+    expect(parsePort(undefined, 4000, 'BACKEND_PORT')).toBe(4000);
+    expect(parseSessionTtlHours(undefined)).toBe(24);
+    expect(parseMaxFileSizeBytes(undefined)).toBe(10 * 1024 * 1024);
+    expect(parseSessionCookieName(undefined)).toBe('tv_session');
+
+    // Valid explicitly configured values (including boundary values)
+    expect(parsePort('1', 3000, 'PORT')).toBe(1);
+    expect(parsePort('8080', 3000, 'PORT')).toBe(8080);
+    expect(parsePort('65535', 3000, 'PORT')).toBe(65535);
+    expect(parsePort('4001', 4000, 'BACKEND_PORT')).toBe(4001);
+    expect(parseSessionTtlHours('1')).toBe(1);
+    expect(parseSessionTtlHours('168')).toBe(168);
+    expect(parseSessionTtlHours('720')).toBe(720);
+    expect(parseMaxFileSizeBytes('1024')).toBe(1024);
+    expect(parseMaxFileSizeBytes('20971520')).toBe(20971520);
+    expect(parseMaxFileSizeBytes('104857600')).toBe(104857600);
+    expect(parseSessionCookieName('tv_session')).toBe('tv_session');
+    expect(parseSessionCookieName('TrustVault.Session-v2_prod')).toBe('TrustVault.Session-v2_prod');
+    expect(parseSessionCookieName('a'.repeat(64))).toBe('a'.repeat(64));
+
+    // Invalid PORT and BACKEND_PORT
+    const invalidPorts = [
+      '',
+      '   ',
+      '0',
+      '-1',
+      '-3000',
+      '65536',
+      '999999',
+      '3000.5',
+      'NaN',
+      'Infinity',
+      '-Infinity',
+      '3000abc',
+      '1e3',
+      '0x10',
+    ];
+    for (const badPort of invalidPorts) {
+      expect(() => parsePort(badPort, 3000, 'PORT')).toThrow(/Invalid PORT configuration/i);
+      expect(() => parsePort(badPort, 4000, 'BACKEND_PORT')).toThrow(
+        /Invalid BACKEND_PORT configuration/i
+      );
+    }
+
+    // Invalid SESSION_TTL_HOURS
+    for (const badTtl of ['', ' ', '0', '-24', '721', '24.5', 'NaN', 'Infinity', '-Infinity', '24h']) {
+      expect(() => parseSessionTtlHours(badTtl)).toThrow(/Invalid SESSION_TTL_HOURS configuration/i);
+    }
+
+    // Invalid MAX_FILE_SIZE_BYTES
+    for (const badSize of [
+      '',
+      ' ',
+      '0',
+      '-1024',
+      '512',
+      '104857601',
+      '10485760.5',
+      'NaN',
+      'Infinity',
+      '-Infinity',
+      '10MB',
+    ]) {
+      expect(() => parseMaxFileSizeBytes(badSize)).toThrow(
+        /Invalid MAX_FILE_SIZE_BYTES configuration/i
+      );
+    }
+
+    // Invalid SESSION_COOKIE_NAME
+    for (const badCookie of [
+      '',
+      ' ',
+      'tv session',
+      ' tv_session',
+      'tv_session ',
+      'tv_session;HttpOnly',
+      'tv=session',
+      'tv_session\r\nSet-Cookie:evil=1',
+      'cookie$name',
+      'a'.repeat(65),
+    ]) {
+      expect(() => parseSessionCookieName(badCookie)).toThrow(
+        /Invalid SESSION_COOKIE_NAME configuration/i
+      );
+    }
+  });
+
+  it('43. [F4] Password change bounds currentPassword, enforces bcrypt 72-byte new-password limit, and transactionally rotates active session & CSRF token', async () => {
+    const email = 'f4-rotation@trustvault.local';
+    const initialPassword = 'InitialPassword123';
+    const nextPassword = 'RotatedPassword456';
+
+    // Registration rejects passwords exceeding bcrypt's 72-UTF-8-byte boundary (both ASCII and multi-byte UTF-8)
+    await request(app)
+      .post('/api/auth/register')
+      .send({
+        name: 'Too Long ASCII',
+        email: 'f4-long-ascii@trustvault.local',
+        password: `${'A'.repeat(72)}1`,
+      })
+      .expect(400);
+
+    await request(app)
+      .post('/api/auth/register')
+      .send({
+        name: 'Too Long UTF8',
+        email: 'f4-long-utf8@trustvault.local',
+        password: `${'€'.repeat(24)}a1`, // 72 + 2 = 74 UTF-8 bytes
+      })
+      .expect(400);
+
+    // Create user via Device A
+    const deviceA = request.agent(app);
+    const regRes = await deviceA
+      .post('/api/auth/register')
+      .send({ name: 'Rotation User', email, password: initialPassword })
+      .expect(201);
+    const oldCsrfA = regRes.body.csrfToken as string;
+    const oldCookieHeaderA = (([] as string[]).concat(regRes.headers['set-cookie'] ?? [])[0] || '')
+      .split(';')[0];
+    expect(oldCookieHeaderA).toContain(`${env.sessionCookieName}=`);
+    const oldRawTokenA = oldCookieHeaderA.split('=')[1];
+
+    // Sign in from Device B (separate active session)
+    const deviceB = request.agent(app);
+    const loginB = await deviceB
+      .post('/api/auth/login')
+      .send({ email, password: initialPassword })
+      .expect(200);
+    const csrfB = loginB.body.csrfToken as string;
+    await deviceB.get('/api/auth/me').expect(200);
+
+    // Oversized currentPassword (> 128 chars) is rejected with 400 VALIDATION_ERROR without rotating session
+    const oversizeCurrentRes = await deviceA
+      .post('/api/auth/change-password')
+      .set('X-CSRF-Token', oldCsrfA)
+      .send({
+        currentPassword: 'X'.repeat(129),
+        newPassword: nextPassword,
+      })
+      .expect(400);
+    expect(oversizeCurrentRes.body.code).toBe('VALIDATION_ERROR');
+
+    // New password exceeding 72 UTF-8 bytes is rejected with 400 VALIDATION_ERROR without rotating session
+    const oversizeNewRes = await deviceA
+      .post('/api/auth/change-password')
+      .set('X-CSRF-Token', oldCsrfA)
+      .send({
+        currentPassword: initialPassword,
+        newPassword: `${'B'.repeat(72)}9`,
+      })
+      .expect(400);
+    expect(oversizeNewRes.body.code).toBe('VALIDATION_ERROR');
+
+    // Failed password change (wrong currentPassword) must NOT rotate or revoke sessions
+    const wrongCurrentRes = await deviceA
+      .post('/api/auth/change-password')
+      .set('X-CSRF-Token', oldCsrfA)
+      .send({
+        currentPassword: 'WrongCurrentPassword1',
+        newPassword: nextPassword,
+      })
+      .expect(400);
+    expect(wrongCurrentRes.body.code).toBe('INVALID_CURRENT_PASSWORD');
+    expect(wrongCurrentRes.headers['set-cookie']).toBeUndefined();
+
+    // Both Device A (with old cookie & CSRF) and Device B still work after failed attempt
+    await request(app).get('/api/auth/me').set('Cookie', oldCookieHeaderA).expect(200);
+    await deviceB.get('/api/auth/me').expect(200);
+    await deviceA
+      .patch('/api/auth/profile')
+      .set('X-CSRF-Token', oldCsrfA)
+      .send({ name: 'Rotation User Pre' })
+      .expect(200);
+
+    // Successful password change on Device A -> revokes ALL prior sessions and issues fresh session + CSRF
+    const changeRes = await deviceA
+      .post('/api/auth/change-password')
+      .set('X-CSRF-Token', oldCsrfA)
+      .send({
+        currentPassword: initialPassword,
+        newPassword: nextPassword,
+      })
+      .expect(200);
+
+    expect(changeRes.body.updated).toBe(true);
+    const newCsrfA = changeRes.body.csrfToken as string;
+    expect(typeof newCsrfA).toBe('string');
+    expect(newCsrfA.length).toBeGreaterThanOrEqual(32);
+    expect(newCsrfA).not.toBe(oldCsrfA);
+    expect(changeRes.headers['cache-control']).toBe('no-store');
+
+    const newSetCookies = ([] as string[]).concat(changeRes.headers['set-cookie'] ?? []);
+    expect(newSetCookies.length).toBeGreaterThanOrEqual(1);
+    expect(newSetCookies[0]).toContain('HttpOnly');
+    const newCookieHeaderA = newSetCookies[0].split(';')[0];
+    const newRawTokenA = newCookieHeaderA.split('=')[1];
+    expect(newRawTokenA).toBeTruthy();
+    expect(newRawTokenA).not.toBe(oldRawTokenA);
+
+    // Raw replacement session token is NEVER stored in plaintext in the database
+    const userSessions = await prisma.session.findMany({
+      where: { userId: regRes.body.user.id },
+    });
+    expect(userSessions.filter((s) => s.revokedAt === null)).toHaveLength(1);
+    expect(userSessions.filter((s) => s.revokedAt !== null)).toHaveLength(2);
+    expect(userSessions.some((s) => s.tokenHash === newRawTokenA)).toBe(false);
+    expect(userSessions.some((s) => s.tokenHash === oldRawTokenA)).toBe(false);
+
+    // Previous Device A session cookie is revoked and rejected with 401
+    await request(app).get('/api/auth/me').set('Cookie', oldCookieHeaderA).expect(401);
+
+    // Previous Device B session is also revoked and rejected with 401
+    await deviceB.get('/api/auth/me').expect(401);
+    await deviceB
+      .patch('/api/auth/profile')
+      .set('X-CSRF-Token', csrfB)
+      .send({ name: 'Should Fail' })
+      .expect(401);
+
+    // Previous CSRF token fails against the new rotated session with 403 INVALID_CSRF_TOKEN
+    const staleCsrfRes = await request(app)
+      .patch('/api/auth/profile')
+      .set('Cookie', newCookieHeaderA)
+      .set('X-CSRF-Token', oldCsrfA)
+      .send({ name: 'Stale Csrf' })
+      .expect(403);
+    expect(staleCsrfRes.body.code).toBe('INVALID_CSRF_TOKEN');
+
+    // New session cookie authenticates GET /api/auth/me and returns the matching rotated CSRF token
+    const meRes = await request(app).get('/api/auth/me').set('Cookie', newCookieHeaderA).expect(200);
+    expect(meRes.body.csrfToken).toBe(newCsrfA);
+
+    // New session cookie + new CSRF token succeed on authenticated mutations
+    const profileRes = await request(app)
+      .patch('/api/auth/profile')
+      .set('Cookie', newCookieHeaderA)
+      .set('X-CSRF-Token', newCsrfA)
+      .send({ name: 'Rotation User Verified' })
+      .expect(200);
+    expect(profileRes.body.user.name).toBe('Rotation User Verified');
+
+    // Old password rejected, new password succeeds on fresh login
+    await request(app)
+      .post('/api/auth/login')
+      .send({ email, password: initialPassword })
+      .expect(401);
+    await request(app)
+      .post('/api/auth/login')
+      .send({ email, password: nextPassword })
+      .expect(200);
+
+    // Audit chain integrity remains valid across the entire suite
+    const finalChain = await verifyAuditChain();
+    expect(finalChain.valid).toBe(true);
+  });
+
+  // --- Phase 3B Security Remediation Regression Tests (F5 - F10 + UI Sync) ---
+
+  it('44. [F5] Cookie SameSite policy defaults standalone HTTPS to SameSite=Lax; Secure and emits SameSite=None; Partitioned only when cross-site embedding is explicitly permitted', async () => {
+    expect(permitsCrossSiteEmbedding("'self'")).toBe(false);
+    expect(permitsCrossSiteEmbedding("'none'")).toBe(false);
+    expect(permitsCrossSiteEmbedding("'self' https://aistudio.google.com")).toBe(true);
+    expect(permitsCrossSiteEmbedding("'self' https://embed.partner.example")).toBe(true);
+
+    // 1) Standalone HTTPS production ('self') -> Secure; SameSite=Lax on login AND logout
+    const standaloneHttpsApp = createApiApp({ trustProxy: 'loopback', frameAncestors: "'self'" });
+    const standaloneLogin = await request(standaloneHttpsApp)
+      .post('/api/auth/login')
+      .set('X-Forwarded-Proto', 'https')
+      .set('X-Forwarded-Host', 'vault.example')
+      .set('Origin', 'https://vault.example')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(200);
+    const standaloneSetCookie = ([] as string[]).concat(standaloneLogin.headers['set-cookie'] ?? [])[0];
+    expect(standaloneSetCookie).toContain('HttpOnly');
+    expect(standaloneSetCookie).toContain('Secure');
+    expect(standaloneSetCookie).toContain('SameSite=Lax');
+    expect(standaloneSetCookie).not.toContain('SameSite=None');
+    expect(standaloneSetCookie).not.toContain('Partitioned');
+
+    const standaloneLogout = await request(standaloneHttpsApp)
+      .post('/api/auth/logout')
+      .set('X-Forwarded-Proto', 'https')
+      .set('X-Forwarded-Host', 'vault.example')
+      .set('Origin', 'https://vault.example')
+      .set('Cookie', standaloneSetCookie.split(';')[0])
+      .set('X-CSRF-Token', standaloneLogin.body.csrfToken)
+      .expect(200);
+    const standaloneClearCookie = ([] as string[]).concat(standaloneLogout.headers['set-cookie'] ?? [])[0];
+    expect(standaloneClearCookie).toContain('Max-Age=0');
+    expect(standaloneClearCookie).toContain('Secure');
+    expect(standaloneClearCookie).toContain('SameSite=Lax');
+    expect(standaloneClearCookie).not.toContain('SameSite=None');
+
+    // 2) AI Studio preview HTTPS ('self' https://aistudio.google.com) -> Secure; SameSite=None; Partitioned on login & logout
+    const previewApp = createApiApp({
+      trustProxy: 'loopback',
+      frameAncestors: "'self' https://aistudio.google.com",
+    });
+    const previewLogin = await request(previewApp)
+      .post('/api/auth/login')
+      .set('X-Forwarded-Proto', 'https')
+      .set('X-Forwarded-Host', 'ais-dev-demo.asia-east1.run.app')
+      .set('Origin', 'https://ais-dev-demo.asia-east1.run.app')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(200);
+    const previewSetCookie = ([] as string[]).concat(previewLogin.headers['set-cookie'] ?? [])[0];
+    expect(previewSetCookie).toContain('HttpOnly');
+    expect(previewSetCookie).toContain('Secure');
+    expect(previewSetCookie).toContain('SameSite=None');
+    expect(previewSetCookie).toContain('Partitioned');
+
+    const previewLogout = await request(previewApp)
+      .post('/api/auth/logout')
+      .set('X-Forwarded-Proto', 'https')
+      .set('X-Forwarded-Host', 'ais-dev-demo.asia-east1.run.app')
+      .set('Origin', 'https://ais-dev-demo.asia-east1.run.app')
+      .set('Cookie', previewSetCookie.split(';')[0])
+      .set('X-CSRF-Token', previewLogin.body.csrfToken)
+      .expect(200);
+    const previewClearCookie = ([] as string[]).concat(previewLogout.headers['set-cookie'] ?? [])[0];
+    expect(previewClearCookie).toContain('Max-Age=0');
+    expect(previewClearCookie).toContain('Secure');
+    expect(previewClearCookie).toContain('SameSite=None');
+    expect(previewClearCookie).toContain('Partitioned');
+
+    // 3) Explicit cross-site CSP_FRAME_ANCESTORS HTTPS -> Secure; SameSite=None; Partitioned
+    const explicitEmbedApp = createApiApp({
+      trustProxy: 'loopback',
+      frameAncestors: "'self' https://portal.partner.example",
+    });
+    const embedLogin = await request(explicitEmbedApp)
+      .post('/api/auth/login')
+      .set('X-Forwarded-Proto', 'https')
+      .set('X-Forwarded-Host', 'vault.partner.example')
+      .set('Origin', 'https://vault.partner.example')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(200);
+    const embedSetCookie = ([] as string[]).concat(embedLogin.headers['set-cookie'] ?? [])[0];
+    expect(embedSetCookie).toContain('Secure');
+    expect(embedSetCookie).toContain('SameSite=None');
+    expect(embedSetCookie).toContain('Partitioned');
+
+    // 4) HTTP development -> SameSite=Lax without Secure or Partitioned (even if cross-site frame-ancestors is set)
+    const httpDevLogin = await request(previewApp)
+      .post('/api/auth/login')
+      .set('X-Forwarded-Proto', 'http')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(200);
+    const httpDevCookie = ([] as string[]).concat(httpDevLogin.headers['set-cookie'] ?? [])[0];
+    expect(httpDevCookie).toContain('SameSite=Lax');
+    expect(httpDevCookie).not.toContain('Secure');
+    expect(httpDevCookie).not.toContain('SameSite=None');
+    expect(httpDevCookie).not.toContain('Partitioned');
+  });
+
+  it('45. [F6] Dedicated upload & audit-verify rate limiters enforce strict caps and batched audit verification catches tampering across batch boundaries', async () => {
+    // 1) Dedicated upload rate limiter (max 2) blocks 3rd upload without blocking normal GET /api/documents
+    const uploadLimitApp = createApiApp({
+      trustProxy: false,
+      enableRateLimitInTest: true,
+      apiRateLimitMax: 100,
+      authRateLimitMax: 100,
+      uploadRateLimitMax: 2,
+      auditVerifyRateLimitMax: 100,
+    });
+    const uploaderAgent = request.agent(uploadLimitApp);
+    const uploaderLogin = await uploaderAgent
+      .post('/api/auth/login')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(200);
+    const uploaderCsrf = uploaderLogin.body.csrfToken as string;
+
+    for (let i = 1; i <= 2; i++) {
+      await uploaderAgent
+        .post('/api/documents')
+        .set('X-CSRF-Token', uploaderCsrf)
+        .attach('file', Buffer.from(`Rate limit upload ${i}`), {
+          filename: `rl-upload-${i}.txt`,
+          contentType: 'text/plain',
+        })
+        .expect(201);
+    }
+
+    const upload429 = await uploaderAgent
+      .post('/api/documents')
+      .set('X-CSRF-Token', uploaderCsrf)
+      .attach('file', Buffer.from('Rate limit upload 3'), {
+        filename: 'rl-upload-3.txt',
+        contentType: 'text/plain',
+      })
+      .expect(429);
+    expect(upload429.body.code).toBe('RATE_LIMIT_EXCEEDED');
+
+    // Legitimate non-upload API calls remain unaffected
+    await uploaderAgent.get('/api/documents').expect(200);
+
+    // 2) Dedicated audit-verify rate limiter (max 2) blocks 3rd /verify without blocking GET /api/audit-logs
+    const verifyLimitApp = createApiApp({
+      trustProxy: false,
+      enableRateLimitInTest: true,
+      apiRateLimitMax: 100,
+      authRateLimitMax: 100,
+      uploadRateLimitMax: 100,
+      auditVerifyRateLimitMax: 2,
+    });
+    const verifyAgent = request.agent(verifyLimitApp);
+    await verifyAgent
+      .post('/api/auth/login')
+      .send({ email: alice.user.email, password: 'SecurePass123' })
+      .expect(200);
+
+    await verifyAgent.get('/api/audit-logs/verify').expect(200);
+    await verifyAgent.get('/api/audit-logs/verify').expect(200);
+    const verify429 = await verifyAgent.get('/api/audit-logs/verify').expect(429);
+    expect(verify429.body.code).toBe('RATE_LIMIT_EXCEEDED');
+    await verifyAgent.get('/api/audit-logs').expect(200);
+
+    // 3) Batched audit-chain verification matches full verification across small batch boundaries
+    const fullCheck = await verifyAuditChain();
+    const batch2Check = await verifyAuditChain({ batchSize: 2 });
+    const batch3Check = await verifyAuditChain({ batchSize: 3 });
+    expect(fullCheck.valid).toBe(true);
+    expect(batch2Check.valid).toBe(true);
+    expect(batch3Check.valid).toBe(true);
+    expect(batch2Check.totalEvents).toBe(fullCheck.totalEvents);
+    expect(batch2Check.latestHash).toBe(fullCheck.latestHash);
+    expect(batch3Check.totalEvents).toBe(fullCheck.totalEvents);
+    expect(batch3Check.latestHash).toBe(fullCheck.latestHash);
+
+    // 4) Detect tampering, broken previousHash, and sequence gap across batch boundaries (batchSize = 2)
+    const seq4 = await prisma.auditLog.findFirst({ where: { sequence: 4 } });
+    const seq5 = await prisma.auditLog.findFirst({ where: { sequence: 5 } });
+    expect(seq4).not.toBeNull();
+    expect(seq5).not.toBeNull();
+
+    await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "AuditLog_prevent_update";`);
+    try {
+      // 4a) Broken previousHash at sequence 5 (start of batch 3 when batchSize=2)
+      await prisma.$executeRawUnsafe(
+        `UPDATE AuditLog SET previousHash = '0000000000000000000000000000000000000000000000000000000000000000' WHERE id = ?`,
+        seq5!.id
+      );
+      const brokenLinkResult = await verifyAuditChain({ batchSize: 2 });
+      expect(brokenLinkResult.valid).toBe(false);
+      expect(brokenLinkResult.firstInvalidSequence).toBe(5);
+      expect(brokenLinkResult.reason).toContain('Broken hash link');
+
+      await prisma.$executeRawUnsafe(
+        `UPDATE AuditLog SET previousHash = ? WHERE id = ?`,
+        seq5!.previousHash,
+        seq5!.id
+      );
+
+      // 4b) Tampered payload at sequence 4 (end of batch 2 when batchSize=2)
+      await prisma.$executeRawUnsafe(
+        `UPDATE AuditLog SET metadata = '{"tamperedBatch":true}' WHERE id = ?`,
+        seq4!.id
+      );
+      const tamperedPayloadResult = await verifyAuditChain({ batchSize: 2 });
+      expect(tamperedPayloadResult.valid).toBe(false);
+      expect(tamperedPayloadResult.firstInvalidSequence).toBe(4);
+      expect(tamperedPayloadResult.reason).toContain('Tampered payload');
+
+      await prisma.$executeRawUnsafe(
+        `UPDATE AuditLog SET metadata = ? WHERE id = ?`,
+        seq4!.metadata,
+        seq4!.id
+      );
+
+      // 4c) Sequence gap across batch boundary (shift last row sequence forward by 100)
+      const lastRow = await prisma.auditLog.findFirst({ orderBy: { sequence: 'desc' } });
+      expect(lastRow).not.toBeNull();
+      await prisma.$executeRawUnsafe(
+        `UPDATE AuditLog SET sequence = ? WHERE id = ?`,
+        lastRow!.sequence + 100,
+        lastRow!.id
+      );
+      const seqGapResult = await verifyAuditChain({ batchSize: 2 });
+      expect(seqGapResult.valid).toBe(false);
+      expect(seqGapResult.firstInvalidSequence).toBe(lastRow!.sequence + 100);
+      expect(seqGapResult.reason).toContain('Sequence gap');
+
+      await prisma.$executeRawUnsafe(
+        `UPDATE AuditLog SET sequence = ? WHERE id = ?`,
+        lastRow!.sequence,
+        lastRow!.id
+      );
+    } finally {
+      for (const triggerSql of AUDIT_IMMUTABILITY_TRIGGER_STATEMENTS) {
+        await prisma.$executeRawUnsafe(triggerSql);
+      }
+    }
+
+    const restoredBatchCheck = await verifyAuditChain({ batchSize: 2 });
+    expect(restoredBatchCheck.valid).toBe(true);
+  });
+
+  it('46. [F7] Concurrent duplicate registrations handle Prisma P2002 safely with sanitized 409 responses instead of 500', async () => {
+    const raceEmail = 'f7-concurrent-race@trustvault.local';
+
+    const results = await Promise.all(
+      Array.from({ length: 4 }, (_, idx) =>
+        request(app)
+          .post('/api/auth/register')
+          .send({
+            name: `Race User ${idx + 1}`,
+            email: raceEmail,
+            password: 'ConcurrentPass123',
+          })
+      )
+    );
+
+    const statuses = results.map((r) => r.status).sort((a, b) => a - b);
+    expect(statuses).toEqual([201, 409, 409, 409]);
+
+    for (const conflictRes of results.filter((r) => r.status === 409)) {
+      expect(conflictRes.body.code).toBe('REGISTRATION_UNAVAILABLE');
+      expect(conflictRes.body.error).toContain('Unable to complete registration');
+      expect(JSON.stringify(conflictRes.body)).not.toContain('P2002');
+      expect(JSON.stringify(conflictRes.body)).not.toContain('Unique constraint');
+    }
+
+    // Sequential duplicate registration returns the exact same sanitized 409 payload
+    const sequentialDup = await request(app)
+      .post('/api/auth/register')
+      .send({
+        name: 'Race User Sequential',
+        email: raceEmail,
+        password: 'ConcurrentPass123',
+      })
+      .expect(409);
+    expect(sequentialDup.body.code).toBe('REGISTRATION_UNAVAILABLE');
+
+    // Exactly 1 user row exists and can log in cleanly
+    const count = await prisma.user.count({ where: { email: raceEmail } });
+    expect(count).toBe(1);
+    await request(app)
+      .post('/api/auth/login')
+      .send({ email: raceEmail, password: 'ConcurrentPass123' })
+      .expect(200);
+  });
+
+  it('47. [F8] GET /api/audit-logs/verify returns meaningful status without exposing global counts, latest hashes, or cross-tenant failure IDs', async () => {
+    await request(app).get('/api/audit-logs/verify').expect(401);
+
+    const verifiedRes = await charlie.agent.get('/api/audit-logs/verify').expect(200);
+    expect(Object.keys(verifiedRes.body.verification).sort()).toEqual([
+      'checkedAt',
+      'message',
+      'status',
+      'valid',
+    ]);
+    expect(verifiedRes.body.verification.valid).toBe(true);
+    expect(verifiedRes.body.verification.status).toBe('VERIFIED');
+    expect(verifiedRes.body.verification.totalEvents).toBeUndefined();
+    expect(verifiedRes.body.verification.latestHash).toBeUndefined();
+    expect(verifiedRes.body.verification.firstInvalidSequence).toBeUndefined();
+    expect(verifiedRes.body.verification.firstInvalidId).toBeUndefined();
+    expect(verifiedRes.body.verification.reason).toBeUndefined();
+
+    // Even when tampering is detected, cross-tenant IDs, sequence numbers, counts, and hashes are redacted
+    const entryToTamper = await prisma.auditLog.findFirst({ where: { sequence: 1 } });
+    expect(entryToTamper).not.toBeNull();
+
+    await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "AuditLog_prevent_update";`);
+    try {
+      await prisma.$executeRawUnsafe(
+        `UPDATE AuditLog SET metadata = '{"f8Tamper":true}' WHERE id = ?`,
+        entryToTamper!.id
+      );
+
+      const tamperedRes = await charlie.agent.get('/api/audit-logs/verify').expect(200);
+      expect(Object.keys(tamperedRes.body.verification).sort()).toEqual([
+        'checkedAt',
+        'message',
+        'status',
+        'valid',
+      ]);
+      expect(tamperedRes.body.verification.valid).toBe(false);
+      expect(tamperedRes.body.verification.status).toBe('TAMPERING_DETECTED');
+      expect(JSON.stringify(tamperedRes.body)).not.toContain(entryToTamper!.id);
+      expect(tamperedRes.body.verification.firstInvalidSequence).toBeUndefined();
+      expect(tamperedRes.body.verification.firstInvalidId).toBeUndefined();
+      expect(tamperedRes.body.verification.totalEvents).toBeUndefined();
+      expect(tamperedRes.body.verification.latestHash).toBeUndefined();
+
+      await prisma.$executeRawUnsafe(
+        `UPDATE AuditLog SET metadata = ? WHERE id = ?`,
+        entryToTamper!.metadata,
+        entryToTamper!.id
+      );
+    } finally {
+      for (const triggerSql of AUDIT_IMMUTABILITY_TRIGGER_STATEMENTS) {
+        await prisma.$executeRawUnsafe(triggerSql);
+      }
+    }
+
+    const restored = await verifyAuditChain();
+    expect(restored.valid).toBe(true);
+  });
+
+  it('48. [F9] Filesystem hardening enforces 0700 on storage directory and 0600 on stored files and SQLite DB/WAL/journal files without touching unrelated files', () => {
+    if (process.platform === 'win32') {
+      return;
+    }
+
+    const permRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'trustvault-f9-'));
+    try {
+      const storageDir = path.join(permRoot, 'storage');
+      fs.mkdirSync(storageDir, { mode: 0o755 });
+      fs.chmodSync(storageDir, 0o755);
+
+      const storedDocPath = path.join(
+        storageDir,
+        '11111111-2222-4333-8444-555555555555.pdf'
+      );
+      const unrelatedFilePath = path.join(storageDir, 'unrelated-note.txt');
+      fs.writeFileSync(storedDocPath, 'stored document', { mode: 0o644 });
+      fs.chmodSync(storedDocPath, 0o644);
+      fs.writeFileSync(unrelatedFilePath, 'unrelated', { mode: 0o644 });
+      fs.chmodSync(unrelatedFilePath, 0o644);
+
+      const dbFile = path.join(permRoot, 'vault.db');
+      const walFile = `${dbFile}-wal`;
+      const journalFile = `${dbFile}-journal`;
+      for (const f of [dbFile, walFile, journalFile]) {
+        fs.writeFileSync(f, 'sqlite-bytes', { mode: 0o644 });
+        fs.chmodSync(f, 0o644);
+      }
+
+      hardenStoragePermissions(storageDir);
+      hardenDatabaseFilePermissions(`file:${dbFile}`);
+
+      expect(fs.statSync(storageDir).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(storedDocPath).mode & 0o777).toBe(0o600);
+      expect(fs.statSync(unrelatedFilePath).mode & 0o777).toBe(0o644);
+      expect(fs.statSync(dbFile).mode & 0o777).toBe(0o600);
+      expect(fs.statSync(walFile).mode & 0o777).toBe(0o600);
+      expect(fs.statSync(journalFile).mode & 0o777).toBe(0o600);
+    } finally {
+      fs.rmSync(permRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('49. [F10 + UI Sync] Package dependencies remain hygienic and password change returns synchronized sessionExpiresAt matching /api/auth/me', async () => {
+    const pkgJson = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')
+    ) as {
+      dependencies: Record<string, string>;
+      devDependencies: Record<string, string>;
+    };
+
+    // Unused packages removed
+    expect(pkgJson.dependencies['@designcodeio/threeui']).toBeUndefined();
+    expect(pkgJson.dependencies['@google/genai']).toBeUndefined();
+    expect(pkgJson.devDependencies['@designcodeio/threeui']).toBeUndefined();
+    expect(pkgJson.devDependencies['@google/genai']).toBeUndefined();
+
+    // Dev/test/CLI/type packages live in devDependencies, not runtime dependencies
+    for (const devPkg of ['prisma', 'vitest', 'supertest', 'vite', '@types/three', '@types/bcryptjs']) {
+      expect(pkgJson.dependencies[devPkg]).toBeUndefined();
+      expect(pkgJson.devDependencies[devPkg]).toBeDefined();
+    }
+
+    // Prisma client and CLI stay version-aligned
+    expect(pkgJson.dependencies['@prisma/client']).toBe(pkgJson.devDependencies['prisma']);
+
+    // Password-change response returns exact rotated sessionExpiresAt matching GET /api/auth/me
+    const syncUser = await registerTestUser(
+      'Expiry Sync User',
+      'f10-sync@trustvault.local',
+      'SyncPass123'
+    );
+    const beforeMe = await syncUser.agent.get('/api/auth/me').expect(200);
+    const beforeExpiresMs = new Date(beforeMe.body.sessionExpiresAt as string).getTime();
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const changeRes = await syncUser.agent
+      .post('/api/auth/change-password')
+      .set('X-CSRF-Token', syncUser.csrfToken)
+      .send({ currentPassword: 'SyncPass123', newPassword: 'SyncPass456' })
+      .expect(200);
+
+    expect(typeof changeRes.body.sessionExpiresAt).toBe('string');
+    const rotatedExpiresMs = new Date(changeRes.body.sessionExpiresAt as string).getTime();
+    expect(Number.isFinite(rotatedExpiresMs)).toBe(true);
+    expect(rotatedExpiresMs).toBeGreaterThanOrEqual(beforeExpiresMs);
+
+    const afterMe = await syncUser.agent.get('/api/auth/me').expect(200);
+    expect(afterMe.body.sessionExpiresAt).toBe(changeRes.body.sessionExpiresAt);
+    expect(afterMe.body.csrfToken).toBe(changeRes.body.csrfToken);
+
+    const finalChain = await verifyAuditChain();
+    expect(finalChain.valid).toBe(true);
+  });
+
+  it('50. Verified AI Studio preview emits Secure; SameSite=None; Partitioned with TRUST_PROXY=false while standalone production and local HTTP remain unaffected', async () => {
+    const previewApp = createApiApp({
+      trustProxy: false,
+      frameAncestors: "'self' https://aistudio.google.com",
+    });
+    previewApp.set('trustvault:previewContext', {
+      nodeEnv: 'development',
+      appletId: 'feda803e-3c35-4484-98a5-3e72b2092d17',
+      appUrl: 'https://ais-dev-demo-12345.asia-east1.run.app',
+    });
+
+    // 1) Registration & login behind plain local HTTP hop with TRUST_PROXY=false emit Secure; SameSite=None; Partitioned
+    const regRes = await request(previewApp)
+      .post('/api/auth/register')
+      .send({
+        name: 'Preview Cookie User',
+        email: 'preview-cookie@trustvault.local',
+        password: 'PreviewPass123',
+      })
+      .expect(201);
+
+    const regCookie = String(regRes.headers['set-cookie']);
+    expect(regCookie).toContain('HttpOnly');
+    expect(regCookie).toContain('Path=/');
+    expect(regCookie).toContain('Secure');
+    expect(regCookie).toContain('SameSite=None');
+    expect(regCookie).toContain('Partitioned');
+    const initialTokenPair = regCookie.split(';')[0];
+
+    // 2) Password change rotates session and emits identical Secure; SameSite=None; Partitioned attributes
+    const rotateRes = await request(previewApp)
+      .post('/api/auth/change-password')
+      .set('Cookie', initialTokenPair)
+      .set('X-CSRF-Token', regRes.body.csrfToken)
+      .send({
+        currentPassword: 'PreviewPass123',
+        newPassword: 'PreviewPass456',
+      })
+      .expect(200);
+
+    const rotatedCookie = String(rotateRes.headers['set-cookie']);
+    expect(rotatedCookie).toContain('HttpOnly');
+    expect(rotatedCookie).toContain('Path=/');
+    expect(rotatedCookie).toContain('Secure');
+    expect(rotatedCookie).toContain('SameSite=None');
+    expect(rotatedCookie).toContain('Partitioned');
+    const rotatedTokenPair = rotatedCookie.split(';')[0];
+    expect(rotatedTokenPair).not.toBe(initialTokenPair);
+
+    // 3) Old revoked cookie is rejected with 401 SESSION_EXPIRED AND clearSessionCookie uses identical attributes
+    const oldSessionRes = await request(previewApp)
+      .get('/api/auth/me')
+      .set('Cookie', initialTokenPair)
+      .expect(401);
+    expect(oldSessionRes.body.code).toBe('SESSION_EXPIRED');
+    const clearOnExpiredCookie = String(oldSessionRes.headers['set-cookie']);
+    expect(clearOnExpiredCookie).toContain('Max-Age=0');
+    expect(clearOnExpiredCookie).toContain('Secure');
+    expect(clearOnExpiredCookie).toContain('SameSite=None');
+    expect(clearOnExpiredCookie).toContain('Partitioned');
+
+    // 4) New rotated cookie remains valid, and logout clears with identical attributes
+    const validMeRes = await request(previewApp)
+      .get('/api/auth/me')
+      .set('Cookie', rotatedTokenPair)
+      .expect(200);
+    expect(validMeRes.body.csrfToken).toBe(rotateRes.body.csrfToken);
+
+    const logoutRes = await request(previewApp)
+      .post('/api/auth/logout')
+      .set('Cookie', rotatedTokenPair)
+      .set('X-CSRF-Token', rotateRes.body.csrfToken)
+      .expect(200);
+    const clearOnLogoutCookie = String(logoutRes.headers['set-cookie']);
+    expect(clearOnLogoutCookie).toContain('Max-Age=0');
+    expect(clearOnLogoutCookie).toContain('Secure');
+    expect(clearOnLogoutCookie).toContain('SameSite=None');
+    expect(clearOnLogoutCookie).toContain('Partitioned');
+
+    // 5) Cross-site embedding permission is REQUIRED even inside AI Studio preview
+    const restrictedPreviewApp = createApiApp({
+      trustProxy: false,
+      frameAncestors: "'self'",
+    });
+    restrictedPreviewApp.set('trustvault:previewContext', {
+      nodeEnv: 'development',
+      appletId: 'feda803e-3c35-4484-98a5-3e72b2092d17',
+      appUrl: 'https://ais-dev-demo-12345.asia-east1.run.app',
+    });
+    const restrictedLoginRes = await request(restrictedPreviewApp)
+      .post('/api/auth/login')
+      .send({ email: 'preview-cookie@trustvault.local', password: 'PreviewPass456' })
+      .expect(200);
+    const restrictedCookie = String(restrictedLoginRes.headers['set-cookie']);
+    expect(restrictedCookie).toContain('SameSite=Lax');
+    expect(restrictedCookie).not.toContain('SameSite=None');
+    expect(restrictedCookie).not.toContain('Partitioned');
+
+    // 6) Standalone production NEVER activates preview cookie behavior and NEVER trusts spoofed X-Forwarded-Proto
+    const prodDirectApp = createApiApp({
+      trustProxy: false,
+      frameAncestors: "'self' https://aistudio.google.com",
+    });
+    prodDirectApp.set('trustvault:previewContext', {
+      nodeEnv: 'production',
+      appletId: 'feda803e-3c35-4484-98a5-3e72b2092d17',
+      appUrl: 'https://ais-dev-demo-12345.asia-east1.run.app',
+    });
+    const prodSpoofRes = await request(prodDirectApp)
+      .post('/api/auth/login')
+      .set('X-Forwarded-Proto', 'https')
+      .send({ email: 'preview-cookie@trustvault.local', password: 'PreviewPass456' })
+      .expect(200);
+    const prodSpoofCookie = String(prodSpoofRes.headers['set-cookie']);
+    expect(prodSpoofCookie).toContain('SameSite=Lax');
+    expect(prodSpoofCookie).not.toContain('Secure');
+    expect(prodSpoofCookie).not.toContain('SameSite=None');
+    expect(prodSpoofCookie).not.toContain('Partitioned');
+
+    const prodHttpsApp = createApiApp({
+      trustProxy: 1,
+      frameAncestors: "'self'",
+    });
+    prodHttpsApp.set('trustvault:previewContext', {
+      nodeEnv: 'production',
+      appletId: 'feda803e-3c35-4484-98a5-3e72b2092d17',
+      appUrl: 'https://ais-dev-demo-12345.asia-east1.run.app',
+    });
+    const prodHttpsRes = await request(prodHttpsApp)
+      .post('/api/auth/login')
+      .set('X-Forwarded-Proto', 'https')
+      .send({ email: 'preview-cookie@trustvault.local', password: 'PreviewPass456' })
+      .expect(200);
+    const prodHttpsCookie = String(prodHttpsRes.headers['set-cookie']);
+    expect(prodHttpsCookie).toContain('Secure');
+    expect(prodHttpsCookie).toContain('SameSite=Lax');
+    expect(prodHttpsCookie).not.toContain('SameSite=None');
+    expect(prodHttpsCookie).not.toContain('Partitioned');
+
+    // 7) Local HTTP development remains SameSite=Lax without Secure/SameSite=None/Partitioned
+    const localHttpApp = createApiApp({
+      trustProxy: false,
+      frameAncestors: "'self'",
+    });
+    localHttpApp.set('trustvault:previewContext', {
+      nodeEnv: 'development',
+      appletId: undefined,
+      appUrl: 'http://localhost:3000',
+    });
+    const localLoginRes = await request(localHttpApp)
+      .post('/api/auth/login')
+      .send({ email: 'preview-cookie@trustvault.local', password: 'PreviewPass456' })
+      .expect(200);
+    const localCookie = String(localLoginRes.headers['set-cookie']);
+    expect(localCookie).toContain('SameSite=Lax');
+    expect(localCookie).not.toContain('Secure');
+    expect(localCookie).not.toContain('SameSite=None');
+    expect(localCookie).not.toContain('Partitioned');
+  });
+
+  it('51. Frontend auth verifies session via apiGetMe() before authenticating state and clears stale state only on 401 SESSION_EXPIRED/UNAUTHENTICATED', async () => {
+    const {
+      apiClient,
+      getCsrfToken,
+      isSessionInvalidationResponse,
+      registerSessionExpiredHandler,
+      setCsrfToken,
+    } = await import('../../src/services/api.js');
+    const { authenticateAndVerifySession } = await import('../../src/hooks/useAuth.js');
+
+    // 1) Login/registration MUST NOT set user before apiGetMe() succeeds, and MUST clear state on failure
+    const events: string[] = [];
+    let currentUser: { id: string; email: string; name: string; createdAt: string; updatedAt: string } | null = null;
+    let currentExpiry: string | null = '2099-01-01T00:00:00.000Z';
+    setCsrfToken('temp-csrf-from-login');
+
+    await expect(
+      authenticateAndVerifySession(
+        async () => {
+          events.push('authenticate');
+          setCsrfToken('csrf-before-verify');
+        },
+        async () => {
+          events.push('verifySession');
+          // User must still be null while apiGetMe() is running
+          expect(currentUser).toBeNull();
+          throw new Error('SESSION_EXPIRED');
+        },
+        {
+          setUser: (u) => {
+            currentUser = u;
+            events.push(`setUser:${u ? u.email : 'null'}`);
+          },
+          setSessionExpiresAt: (exp) => {
+            currentExpiry = exp;
+          },
+          clearCsrfToken: () => {
+            setCsrfToken(null);
+            events.push('clearCsrf');
+          },
+        }
+      )
+    ).rejects.toThrow('SESSION_EXPIRED');
+
+    expect(currentUser).toBeNull();
+    expect(currentExpiry).toBeNull();
+    expect(getCsrfToken()).toBeNull();
+    expect(events).toEqual(['authenticate', 'verifySession', 'setUser:null', 'clearCsrf']);
+
+    // 2) Successful login/register sets user ONLY AFTER apiGetMe() resolves
+    const successEvents: string[] = [];
+    const sampleUser = {
+      id: 'u-1',
+      email: 'verified@trustvault.local',
+      name: 'Verified User',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    await authenticateAndVerifySession(
+      async () => {
+        successEvents.push('authenticate');
+      },
+      async () => {
+        successEvents.push('verifySession');
+        expect(currentUser).toBeNull();
+        return { user: sampleUser, sessionExpiresAt: '2026-12-09T00:00:00.000Z' };
+      },
+      {
+        setUser: (u) => {
+          currentUser = u;
+          successEvents.push(`setUser:${u ? u.email : 'null'}`);
+        },
+        setSessionExpiresAt: (exp) => {
+          currentExpiry = exp;
+        },
+        clearCsrfToken: () => {
+          setCsrfToken(null);
+        },
+      }
+    );
+
+    expect(currentUser).toEqual(sampleUser);
+    expect(currentExpiry).toBe('2026-12-09T00:00:00.000Z');
+    expect(successEvents).toEqual([
+      'authenticate',
+      'verifySession',
+      'setUser:verified@trustvault.local',
+    ]);
+
+    // 3) Response classification excludes login/register and non-session errors
+    expect(isSessionInvalidationResponse(401, 'SESSION_EXPIRED', '/auth/dashboard')).toBe(true);
+    expect(isSessionInvalidationResponse(401, 'UNAUTHENTICATED', '/documents')).toBe(true);
+    expect(isSessionInvalidationResponse(401, 'INVALID_CREDENTIALS', '/auth/login')).toBe(false);
+    expect(isSessionInvalidationResponse(401, 'SESSION_EXPIRED', '/auth/login')).toBe(false);
+    expect(isSessionInvalidationResponse(401, 'UNAUTHENTICATED', '/auth/register')).toBe(false);
+    expect(isSessionInvalidationResponse(403, 'INVALID_CSRF_TOKEN', '/documents')).toBe(false);
+    expect(isSessionInvalidationResponse(500, 'SESSION_EXPIRED', '/documents')).toBe(false);
+
+    // 4) Real Axios response interceptor clears CSRF + invokes callback on 401 SESSION_EXPIRED & UNAUTHENTICATED,
+    //    ignores login/register failures, preserves error rejection, and unregisters cleanly without leaks
+    const triggered: Array<{ code: string; url?: string }> = [];
+    const unregister = registerSessionExpiredHandler((info) => {
+      triggered.push(info);
+    });
+
+    const originalAdapter = apiClient.defaults.adapter;
+    try {
+      const makeMockErrorAdapter =
+        (status: number, data: { error: string; code: string }) =>
+        async (config: import('axios').InternalAxiosRequestConfig) => {
+          const { AxiosError } = await import('axios');
+          throw new AxiosError(
+            `Request failed with status code ${status}`,
+            AxiosError.ERR_BAD_REQUEST,
+            config,
+            undefined,
+            {
+              status,
+              statusText: status === 401 ? 'Unauthorized' : 'Forbidden',
+              headers: {},
+              config,
+              data,
+            }
+          );
+        };
+
+      // 4a) Protected endpoint returning 401 SESSION_EXPIRED clears CSRF and triggers callback
+      setCsrfToken('active-csrf-token-1');
+      await expect(
+        apiClient.get('/auth/dashboard', {
+          adapter: makeMockErrorAdapter(401, {
+            error: 'Session is invalid or has expired. Please sign in again.',
+            code: 'SESSION_EXPIRED',
+          }) as never,
+        })
+      ).rejects.toThrow();
+      expect(getCsrfToken()).toBeNull();
+      expect(triggered).toEqual([{ code: 'SESSION_EXPIRED', url: '/auth/dashboard' }]);
+
+      // 4b) Protected endpoint returning 401 UNAUTHENTICATED clears CSRF and triggers callback
+      setCsrfToken('active-csrf-token-2');
+      await expect(
+        apiClient.get('/documents', {
+          adapter: makeMockErrorAdapter(401, {
+            error: 'Authentication required.',
+            code: 'UNAUTHENTICATED',
+          }) as never,
+        })
+      ).rejects.toThrow();
+      expect(getCsrfToken()).toBeNull();
+      expect(triggered).toHaveLength(2);
+      expect(triggered[1]).toEqual({ code: 'UNAUTHENTICATED', url: '/documents' });
+
+      // 4c) Login & register failures MUST NOT trigger global session-expired callback
+      setCsrfToken('preserve-during-login-fail');
+      await expect(
+        apiClient.post(
+          '/auth/login',
+          { email: 'a@b.com', password: 'wrong' },
+          {
+            adapter: makeMockErrorAdapter(401, {
+              error: 'Invalid email or password.',
+              code: 'INVALID_CREDENTIALS',
+            }) as never,
+          }
+        )
+      ).rejects.toThrow();
+      await expect(
+        apiClient.post(
+          '/auth/register',
+          { name: 'Test', email: 'a@b.com', password: 'wrong' },
+          {
+            adapter: makeMockErrorAdapter(401, {
+              error: 'Authentication required.',
+              code: 'UNAUTHENTICATED',
+            }) as never,
+          }
+        )
+      ).rejects.toThrow();
+      expect(getCsrfToken()).toBe('preserve-during-login-fail');
+      expect(triggered).toHaveLength(2);
+
+      // 4d) Unregistering stops notifications cleanly (no memory leaks)
+      unregister();
+      await expect(
+        apiClient.get('/audit-logs', {
+          adapter: makeMockErrorAdapter(401, {
+            error: 'Session is invalid or has expired. Please sign in again.',
+            code: 'SESSION_EXPIRED',
+          }) as never,
+        })
+      ).rejects.toThrow();
+      expect(triggered).toHaveLength(2);
+    } finally {
+      apiClient.defaults.adapter = originalAdapter;
+      unregister();
+      setCsrfToken(null);
+    }
   });
 });

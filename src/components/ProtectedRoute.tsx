@@ -2,8 +2,23 @@ import React from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 
+export interface ProtectedRedirectState {
+  from?: string;
+  loggedOut?: boolean;
+}
+
+export function buildProtectedRedirectState(
+  pathname: string,
+  didExplicitLogout: boolean
+): ProtectedRedirectState {
+  if (didExplicitLogout) {
+    return { loggedOut: true };
+  }
+  return { from: pathname };
+}
+
 export function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { user, loading } = useAuth();
+  const { user, loading, didExplicitLogout } = useAuth();
   const location = useLocation();
 
   if (loading) {
@@ -15,7 +30,13 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
   }
 
   if (!user) {
-    return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+    return (
+      <Navigate
+        to="/login"
+        state={buildProtectedRedirectState(location.pathname, didExplicitLogout)}
+        replace
+      />
+    );
   }
 
   return <>{children}</>;

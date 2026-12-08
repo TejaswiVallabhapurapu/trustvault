@@ -1,21 +1,21 @@
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import { createApiApp } from './backend/src/app.js';
 import { env } from './backend/src/config/env.js';
 import { initDatabasePragmas } from './backend/src/config/prisma.js';
-import { getStorageDir } from './backend/src/config/storage.js';
+import { hardenStoragePermissions } from './backend/src/config/storage.js';
 import { errorHandler } from './backend/src/middleware/error.middleware.js';
 
 async function startServer() {
   await initDatabasePragmas();
-  getStorageDir();
+  hardenStoragePermissions();
 
   const app = createApiApp();
   const isProd = env.nodeEnv === 'production';
 
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

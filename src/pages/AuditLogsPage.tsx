@@ -134,15 +134,13 @@ export function AuditLogsPage() {
                       verification.valid ? 'text-[#86EFAC]' : 'text-[#FCA5A5]'
                     }`}
                   >
-                    {verification.valid
-                      ? `Recomputed SHA-256 hashes across ${verification.totalEvents} sequential events from GENESIS.`
-                      : verification.reason || 'Hash mismatch detected.'}
+                    {verification.message}
                   </p>
                 </div>
               </div>
 
               <div className="text-left font-mono text-xs text-[#CBD5E1] sm:text-right tabular-nums">
-                <div>Latest hash: {truncateHash(verification.latestHash, 12, 8)}</div>
+                <div>Status: {verification.valid ? 'VERIFIED' : 'INTEGRITY ALERT'}</div>
                 <div className="mt-0.5 text-tv-muted">
                   Checked {formatDateTime(verification.checkedAt)}
                 </div>

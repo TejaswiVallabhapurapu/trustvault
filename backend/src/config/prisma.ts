@@ -1,5 +1,8 @@
 import './env.js';
+import fs from 'fs';
+import path from 'path';
 import { PrismaClient } from '@prisma/client';
+import { enforceRestrictivePosixMode } from './storage.js';
 
 const globalForPrisma = globalThis as unknown as {
   prisma?: PrismaClient;
@@ -141,8 +144,61 @@ async function ensureSchemaInitialized(): Promise<void> {
   }
 }
 
+/**
+ * Resolves the local filesystem path for a SQLite `file:` DATABASE_URL.
+ * Relative paths are resolved against `backend/prisma` (matching Prisma's schema directory).
+ */
+export function resolveSqliteDbFilePath(
+  databaseUrl: string | undefined = process.env.DATABASE_URL
+): string | null {
+  if (!databaseUrl || !databaseUrl.startsWith('file:')) {
+    return null;
+  }
+
+  const rawPath = databaseUrl.slice('file:'.length).split('?')[0].trim();
+  if (!rawPath || rawPath === ':memory:') {
+    return null;
+  }
+
+  if (path.isAbsolute(rawPath)) {
+    return rawPath;
+  }
+
+  const schemaRelative = path.resolve(process.cwd(), 'backend/prisma', rawPath);
+  if (fs.existsSync(schemaRelative)) {
+    return schemaRelative;
+  }
+
+  return path.resolve(process.cwd(), rawPath);
+}
+
+/**
+ * Tightens POSIX file permissions to 0600 on the SQLite database file and any existing
+ * companion WAL/SHM/journal files without touching unrelated files.
+ */
+export function hardenDatabaseFilePermissions(
+  databaseUrl: string | undefined = process.env.DATABASE_URL
+): string[] {
+  const dbPath = resolveSqliteDbFilePath(databaseUrl);
+  if (!dbPath || process.platform === 'win32') {
+    return [];
+  }
+
+  const candidates = [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`];
+  const hardened: string[] = [];
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate) && enforceRestrictivePosixMode(candidate, 0o600)) {
+      hardened.push(candidate);
+    }
+  }
+
+  return hardened;
+}
+
 export async function initDatabasePragmas(): Promise<void> {
   await prisma.$executeRawUnsafe('PRAGMA foreign_keys = ON;');
   await prisma.$queryRawUnsafe('PRAGMA busy_timeout = 5000;');
   await ensureSchemaInitialized();
+  hardenDatabaseFilePermissions();
 }

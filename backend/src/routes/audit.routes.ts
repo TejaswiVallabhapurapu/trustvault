@@ -1,23 +1,32 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import {
   listAuditLogsController,
   rejectAuditMutationController,
   verifyAuditChainController,
 } from '../controllers/audit.controller.js';
 import { requireAuth } from '../middleware/auth.middleware.js';
+import { auditVerifyRateLimiter } from '../middleware/rateLimit.middleware.js';
 
-export const auditRouter = Router();
+export function createAuditRouter(
+  verifyLimiter: RequestHandler = auditVerifyRateLimiter
+): Router {
+  const router = Router();
 
-auditRouter.use(requireAuth);
+  router.use(requireAuth);
 
-auditRouter.get('/', listAuditLogsController);
-auditRouter.get('/verify', verifyAuditChainController);
+  router.get('/', listAuditLogsController);
+  router.get('/verify', verifyLimiter, verifyAuditChainController);
 
-// Explicitly enforce append-only immutability on application APIs
-auditRouter.post('/', rejectAuditMutationController);
-auditRouter.put('/', rejectAuditMutationController);
-auditRouter.patch('/', rejectAuditMutationController);
-auditRouter.delete('/', rejectAuditMutationController);
-auditRouter.put('/:id', rejectAuditMutationController);
-auditRouter.patch('/:id', rejectAuditMutationController);
-auditRouter.delete('/:id', rejectAuditMutationController);
+  // Explicitly enforce append-only immutability on application APIs
+  router.post('/', rejectAuditMutationController);
+  router.put('/', rejectAuditMutationController);
+  router.patch('/', rejectAuditMutationController);
+  router.delete('/', rejectAuditMutationController);
+  router.put('/:id', rejectAuditMutationController);
+  router.patch('/:id', rejectAuditMutationController);
+  router.delete('/:id', rejectAuditMutationController);
+
+  return router;
+}
+
+export const auditRouter = createAuditRouter();

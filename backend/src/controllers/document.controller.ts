@@ -78,8 +78,7 @@ export async function viewDocumentController(
 ): Promise<void> {
   try {
     const documentId = assertValidUuid(String(req.params.id), 'Document ID');
-    const idempotencyKey = req.get('idempotency-key') || undefined;
-    const file = await getDocumentForView(documentId, req.auth!.user.id, idempotencyKey);
+    const file = await getDocumentForView(documentId, req.auth!.user.id);
 
     res.setHeader('Content-Type', file.mimeType);
     res.setHeader('Content-Length', String(file.sizeBytes));
@@ -103,12 +102,7 @@ export async function downloadDocumentController(
 ): Promise<void> {
   try {
     const documentId = assertValidUuid(String(req.params.id), 'Document ID');
-    const idempotencyKey = req.get('idempotency-key') || undefined;
-    const file = await getDocumentForDownload(
-      documentId,
-      req.auth!.user.id,
-      idempotencyKey
-    );
+    const file = await getDocumentForDownload(documentId, req.auth!.user.id);
 
     res.setHeader('Content-Type', file.mimeType);
     res.setHeader('Content-Length', String(file.sizeBytes));

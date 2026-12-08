@@ -18,6 +18,45 @@ export function setCsrfToken(token: string | null): void {
   inMemoryCsrfToken = token;
 }
 
+export function getCsrfToken(): string | null {
+  return inMemoryCsrfToken;
+}
+
+export type SessionExpiredHandler = (info: { code: string; url?: string }) => void;
+
+let onSessionExpiredHandler: SessionExpiredHandler | null = null;
+
+export function registerSessionExpiredHandler(
+  handler: SessionExpiredHandler | null
+): () => void {
+  onSessionExpiredHandler = handler;
+  return () => {
+    if (onSessionExpiredHandler === handler) {
+      onSessionExpiredHandler = null;
+    }
+  };
+}
+
+const AUTH_EXEMPT_PATH_RE = /(?:^|\/)auth\/(?:login|register)(?:[/?#]|$)/i;
+const SESSION_INVALID_CODES = new Set(['SESSION_EXPIRED', 'UNAUTHENTICATED']);
+
+export function isSessionInvalidationResponse(
+  status?: number,
+  code?: string,
+  url?: string
+): boolean {
+  if (status !== 401) {
+    return false;
+  }
+  if (!code || !SESSION_INVALID_CODES.has(code)) {
+    return false;
+  }
+  if (url && AUTH_EXEMPT_PATH_RE.test(url)) {
+    return false;
+  }
+  return true;
+}
+
 export const apiClient = axios.create({
   baseURL: '/api',
   withCredentials: true,
@@ -33,6 +72,26 @@ apiClient.interceptors.request.use((config) => {
   }
   return config;
 });
+
+apiClient.interceptors.response.use(
+  (response) => response,
+  (error: unknown) => {
+    if (axios.isAxiosError(error)) {
+      const axiosErr = error as AxiosError<{ error?: string; code?: string }>;
+      const status = axiosErr.response?.status;
+      const code = axiosErr.response?.data?.code;
+      const requestUrl = axiosErr.config?.url;
+
+      if (isSessionInvalidationResponse(status, code, requestUrl)) {
+        setCsrfToken(null);
+        if (onSessionExpiredHandler && code) {
+          onSessionExpiredHandler({ code, url: requestUrl });
+        }
+      }
+    }
+    return Promise.reject(error);
+  }
+);
 
 export function extractApiError(error: unknown, fallback = 'Request failed. Please try again.'): string {
   if (axios.isAxiosError(error)) {
@@ -94,7 +153,14 @@ export async function apiChangePassword(payload: {
   currentPassword: string;
   newPassword: string;
 }) {
-  const res = await apiClient.post<{ updated: boolean }>('/auth/change-password', payload);
+  const res = await apiClient.post<{
+    updated: boolean;
+    csrfToken?: string;
+    sessionExpiresAt?: string;
+  }>('/auth/change-password', payload);
+  if (res.data.csrfToken) {
+    setCsrfToken(res.data.csrfToken);
+  }
   return res.data;
 }
 

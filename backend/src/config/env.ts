@@ -285,6 +285,19 @@ export function resolveFrameAncestors(
   return validated.join(' ');
 }
 
+/**
+ * Returns true ONLY when the resolved CSP frame-ancestors policy explicitly permits
+ * cross-site embedding (e.g., verified AI Studio preview or explicit external origin
+ * in CSP_FRAME_ANCESTORS). Standalone `'self'` and `'none'` policies return false.
+ */
+export function permitsCrossSiteEmbedding(frameAncestors: string = env.frameAncestors): boolean {
+  const tokens = frameAncestors
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  return tokens.some((token) => token !== "'self'" && token !== "'none'");
+}
+
 export function parseBcryptRounds(
   rawValue?: string,
   options?: { isTest?: boolean }
@@ -311,18 +324,99 @@ export function parseBcryptRounds(
   return testMode ? 4 : parsed;
 }
 
+const MIN_PORT = 1;
+const MAX_PORT = 65535;
+const MIN_SESSION_TTL_HOURS = 1;
+const MAX_SESSION_TTL_HOURS = 720; // 30 days
+const MIN_MAX_FILE_SIZE_BYTES = 1024; // 1 KiB
+const MAX_MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024; // 100 MiB
+const SESSION_COOKIE_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+function parseStrictPositiveIntEnv(
+  envName: string,
+  rawValue: string | undefined,
+  bounds: { defaultValue: number; min: number; max: number }
+): number {
+  if (rawValue === undefined) {
+    return bounds.defaultValue;
+  }
+
+  const trimmed = rawValue.trim();
+  if (trimmed.length === 0 || !/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `Invalid ${envName} configuration: must be a positive integer between ${bounds.min} and ${bounds.max}.`
+    );
+  }
+
+  const parsed = Number.parseInt(trimmed, 10);
+  if (
+    !Number.isFinite(parsed) ||
+    !Number.isSafeInteger(parsed) ||
+    parsed < bounds.min ||
+    parsed > bounds.max
+  ) {
+    throw new Error(
+      `Invalid ${envName} configuration: must be a positive integer between ${bounds.min} and ${bounds.max}.`
+    );
+  }
+
+  return parsed;
+}
+
+export function parsePort(
+  rawValue?: string,
+  defaultValue = 3000,
+  envName = 'PORT'
+): number {
+  return parseStrictPositiveIntEnv(envName, rawValue, {
+    defaultValue,
+    min: MIN_PORT,
+    max: MAX_PORT,
+  });
+}
+
+export function parseSessionTtlHours(rawValue?: string): number {
+  return parseStrictPositiveIntEnv('SESSION_TTL_HOURS', rawValue, {
+    defaultValue: 24,
+    min: MIN_SESSION_TTL_HOURS,
+    max: MAX_SESSION_TTL_HOURS,
+  });
+}
+
+export function parseMaxFileSizeBytes(rawValue?: string): number {
+  return parseStrictPositiveIntEnv('MAX_FILE_SIZE_BYTES', rawValue, {
+    defaultValue: 10 * 1024 * 1024,
+    min: MIN_MAX_FILE_SIZE_BYTES,
+    max: MAX_MAX_FILE_SIZE_BYTES,
+  });
+}
+
+export function parseSessionCookieName(rawValue?: string): string {
+  if (rawValue === undefined) {
+    return 'tv_session';
+  }
+
+  if (!SESSION_COOKIE_NAME_RE.test(rawValue)) {
+    throw new Error(
+      'Invalid SESSION_COOKIE_NAME configuration: must match ^[A-Za-z0-9_.-]{1,64}$.'
+    );
+  }
+
+  return rawValue;
+}
+
 const defaultCorsOrigins =
   nodeEnv === 'production' ? '' : 'http://localhost:3000,http://localhost:5173';
 
 export const env = {
   nodeEnv,
   isTest,
-  port: Number(process.env.PORT || 3000),
-  backendPort: Number(process.env.BACKEND_PORT || 4000),
-  sessionCookieName: process.env.SESSION_COOKIE_NAME || 'tv_session',
-  sessionTtlMs: Number(process.env.SESSION_TTL_HOURS || 24) * 60 * 60 * 1000,
+  port: parsePort(process.env.PORT, 3000, 'PORT'),
+  backendPort: parsePort(process.env.BACKEND_PORT, 4000, 'BACKEND_PORT'),
+  sessionCookieName: parseSessionCookieName(process.env.SESSION_COOKIE_NAME),
+  sessionTtlMs: parseSessionTtlHours(process.env.SESSION_TTL_HOURS) * 60 * 60 * 1000,
   bcryptRounds: parseBcryptRounds(process.env.BCRYPT_ROUNDS),
-  maxFileSizeBytes: Number(process.env.MAX_FILE_SIZE_BYTES || 10 * 1024 * 1024),
+  maxFileSizeBytes: parseMaxFileSizeBytes(process.env.MAX_FILE_SIZE_BYTES),
   storageDir: path.resolve(process.cwd(), process.env.STORAGE_DIR || 'backend/storage'),
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
   frameAncestors: resolveFrameAncestors(process.env.CSP_FRAME_ANCESTORS, {
