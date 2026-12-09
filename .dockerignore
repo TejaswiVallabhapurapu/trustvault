@@ -1,0 +1,38 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+build/
+coverage/
+
+# Version control & AI Studio workspace artifacts
+.git/
+.gitignore
+.aistudio/
+
+# Real environment & secret files (never bake into image)
+.env
+.env.*
+
+# SQLite database files and companion WAL/SHM/journal files
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+backend/prisma/*.db
+backend/prisma/*.db-wal
+backend/prisma/*.db-shm
+backend/prisma/*.db-journal
+
+# Private uploaded document storage (mounted at runtime via STORAGE_DIR)
+backend/storage/
+
+# Tests, documentation, and local OS/editor artifacts
+backend/tests/
+vitest.config.ts
+docs/
+*.md
+*.log
+.DS_Store
+Thumbs.db

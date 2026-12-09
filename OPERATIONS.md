@@ -210,3 +210,49 @@ bun audit
   4. Verify `PRAGMA integrity_check`, SQLite `AuditLog` triggers, filesystem permissions, and `verifyAuditChain()` before reopening traffic.
 - **Scaling Beyond One Node (Future Architecture Change)**:
   - Do **not** add a second TrustVault instance against SQLite/local storage. Multi-instance deployments require replacing SQLite with a client-server database (e.g., PostgreSQL with row/advisory locking for audit sequence serialization), moving `STORAGE_DIR` to shared/object storage, and replacing in-memory `express-rate-limit` stores with a shared backend (e.g., Redis).
+
+---
+
+## 11. Railway Persistent-Volume Operations
+
+When TrustVault runs on Railway with a persistent volume mounted at `/data` (`DATABASE_URL="file:/data/trustvault.db"` and `STORAGE_DIR="/data/storage"`):
+
+### 11.1 Persistent-Volume Backups & Coverage
+
+- **Enable Railway Volume Backups**: Turn on scheduled Railway Volume Backups (and take manual snapshots before major changes) on the `/data` volume.
+- **Combined Database + Storage Coverage**: Because both `/data/trustvault.db` and `/data/storage/` reside on the same `/data` volume, a volume snapshot captures both SQLite metadata/checksums (`Document.storageName`, `Document.sha256Checksum`, `AuditLog`) and the private `<uuid>.<ext>` document files together.
+- **Consistent SQLite Snapshots**: For guaranteed transactional consistency during active traffic, take a brief maintenance pause or run an online SQLite backup inside the container (e.g., via `railway ssh`) before archiving off-platform:
+  ```bash
+  sqlite3 /data/trustvault.db ".backup '/tmp/trustvault-backup.db'"
+  sqlite3 /tmp/trustvault-backup.db "PRAGMA integrity_check;"
+  ```
+  Remove any temporary `/tmp` backup files immediately after exporting them securely.
+
+### 11.2 Safe Restoration on Railway
+
+1. **Stop or pause active writes first**: Never overwrite `/data/trustvault.db` while TrustVault is actively serving traffic. When using Railway's Volume Backup Restore feature, allow Railway to stop the service, restore the `/data` volume snapshot, and redeploy cleanly with `RAILWAY_DEPLOYMENT_OVERLAP_SECONDS=0`.
+2. **Manual file restore (if restoring an exported backup)**:
+   - Stop the running TrustVault process/service before replacing files.
+   - Remove stale companion files (`/data/trustvault.db-wal`, `/data/trustvault.db-shm`, `/data/trustvault.db-journal`) before placing the restored `/data/trustvault.db` and matching `/data/storage` files.
+   - Verify permissions (`0600` on `/data/trustvault.db` and stored UUID files; `0700` on `/data/storage`), `PRAGMA integrity_check;`, and presence of both triggers (`AuditLog_prevent_update`, `AuditLog_prevent_delete`).
+3. **Post-restore verification**: Restart the service and confirm `GET /api/audit-logs/verify` returns `VERIFIED` and previously uploaded documents open/download without `FILE_INTEGRITY_FAILURE`.
+
+### 11.3 Restart & Redeployment Persistence Checks
+
+After initial deployment and after any Railway restart, volume change, or redeploy:
+
+1. **Account Persistence**: Sign in with a previously registered account (confirm existing `User` rows survived restart).
+2. **Document & Checksum Persistence**: View and download a previously uploaded document to confirm `/data/storage/<uuid>.<ext>` survived restart and passes SHA-256 verification.
+3. **Audit Integrity**: Run **Audit Logs → Verify Integrity** (`GET /api/audit-logs/verify`) and confirm `status: "VERIFIED"` with prior audit entries intact.
+4. **HTTPS & Proxy Headers**: Confirm `Set-Cookie` on login includes `HttpOnly; Path=/; Secure; SameSite=Lax` and responses include `Strict-Transport-Security`.
+
+### 11.4 Railway Deployment-Log Inspection
+
+- Inspect **Railway → Service → Deployments → Build Logs** to confirm `bun install --frozen-lockfile`, `npm run db:generate`, and `npm run build` succeeded without errors.
+- Inspect **Deploy / Runtime Logs** on every startup and periodically during operations for:
+  - Successful Prisma migration output (`prisma migrate deploy` reporting applied migrations or `No pending migrations to apply`)
+  - Startup confirmation: `[TrustVault] Full-stack server running on http://localhost:<PORT>`
+  - Startup validation errors (e.g., invalid `TRUST_PROXY`, `CORS_ORIGIN`, or `DATABASE_URL`)
+  - Unexpected `[TrustVault Error]` `500` entries or spikes in HTTP `403` (`INVALID_CSRF_TOKEN` / `INVALID_ORIGIN`) and `429` (`RATE_LIMIT_EXCEEDED`) responses
+- Restrict Railway project access to authorized operators only, since unhandled `500` logs may include diagnostic error details.
+

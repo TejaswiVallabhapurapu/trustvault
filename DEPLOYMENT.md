@@ -219,3 +219,70 @@ Execute these checks immediately after starting a production deployment:
 - [ ] **Filesystem Permissions**: `stat -c "%a %n"` confirms `700` on `STORAGE_DIR` and `600` on the SQLite database file and stored document files.
 - [ ] **Audit Ledger Verification**: Authenticated `GET /api/audit-logs/verify` returns `{"verification":{"valid":true,"status":"VERIFIED",...}}`.
 - [ ] **Landing Page & WebGL**: Landing page renders cleanly with zero browser console CSP errors.
+
+---
+
+## 11. Deploying on Railway (Persistent Volume)
+
+TrustVault can be deployed as a **single Railway service** directly from your GitHub repository using the repository's `Dockerfile` and a Railway Persistent Volume for both the SQLite database and private document storage.
+
+### 11.1 Architecture & Single-Replica Requirement
+
+- **Single Service from Repository Root**: Connect your GitHub repository to a single Railway service with the root directory left at `/` (default). Railway automatically detects and builds the root `Dockerfile`.
+- **Single Replica Only**: Keep the service at **1 replica**. SQLite, local `STORAGE_DIR`, the in-process audit write lock (`withAuditWriteLock()`), and in-memory rate limiters do not support multiple concurrent instances against the same volume.
+- **Zero-Overlap Redeployments**: Set `RAILWAY_DEPLOYMENT_OVERLAP_SECONDS=0` (if supported by your current Railway service configuration/plan) so Railway stops the previous container and releases SQLite file locks before starting the new container.
+
+### 11.2 Persistent Volume Configuration
+
+1. Attach a **Railway Volume** to the TrustVault service with mount path:
+   ```text
+   /data
+   ```
+2. Store both the SQLite database and private uploaded documents on this mounted volume:
+   - `DATABASE_URL="file:/data/trustvault.db"` (stored directly in `/data`, which exists as soon as the volume mounts)
+   - `STORAGE_DIR="/data/storage"` (created automatically with POSIX mode `0700` on startup by `hardenStoragePermissions()`)
+
+### 11.3 Required Railway Service Variables
+
+Configure these variables in **Railway → Service → Variables** (never commit a `.env` file to Git):
+
+```bash
+NODE_ENV=production
+DATABASE_URL="file:/data/trustvault.db"
+STORAGE_DIR="/data/storage"
+
+# Replace with your exact public Railway or custom HTTPS origin (no trailing slash, never *)
+APP_URL="https://your-service.up.railway.app"
+CORS_ORIGIN="https://your-service.up.railway.app"
+
+# Explicit single proxy hop for Railway's TLS-terminating edge proxy (NEVER set TRUST_PROXY=true)
+# Subject to final post-deploy verification of Railway's proxy topology (see below)
+TRUST_PROXY="1"
+
+# Prevent dual-container SQLite write overlap during redeploys (where supported by Railway)
+RAILWAY_DEPLOYMENT_OVERLAP_SECONDS="0"
+
+# Optional strict framing default (defaults to 'self' in production)
+CSP_FRAME_ANCESTORS="'self'"
+```
+
+- **Dynamic `PORT`**: Do **not** hardcode `PORT` in the `Dockerfile`. Railway injects `PORT` dynamically at runtime, and `server.ts` binds to `0.0.0.0:${PORT}`.
+- **`TRUST_PROXY` Verification**: Railway terminates HTTPS at its public edge and forwards `X-Forwarded-Proto: https` to the container. `TRUST_PROXY="loopback"` does not match Railway's edge proxy, while `TRUST_PROXY="true"` is rejected at startup. Start with `TRUST_PROXY="1"`, then verify after deployment that:
+  1. `GET https://<your-domain>/api/health` returns `Strict-Transport-Security: max-age=31536000; includeSubDomains`.
+  2. Signing in over HTTPS sets `tv_session` with `HttpOnly; Path=/; Secure; SameSite=Lax`.
+  3. Client IP rate limiting distinguishes external clients properly (adjust only if an additional trusted proxy hop, such as Cloudflare, sits in front of Railway).
+
+### 11.4 Build, Start-Time Migrations & Health Check
+
+- **Image Build (`Dockerfile`)**: Uses `node:22-bookworm-slim` with `openssl` and `sqlite3`, uses Bun strictly for `bun install --frozen-lockfile`, runs `npm run db:generate` (Prisma Client generation) and `npm run build` (Vite SPA bundle into `dist/`), and **does not** run database migrations during image build.
+- **Start-Time Migrations (`Dockerfile` `CMD`)**: Because Railway volumes are mounted only at container runtime (not during build or Pre-Deploy commands), leave Railway's **Pre-Deploy Command** empty. On container startup, the `Dockerfile` executes:
+  ```bash
+  npm run db:migrate:deploy && exec node --import tsx server.ts
+  ```
+  This safely applies versioned Prisma migrations against `/data/trustvault.db` without resetting existing data, then starts `server.ts` as PID 1.
+- **Health-Check Path**: Configure Railway's service healthcheck path to:
+  ```text
+  /api/health
+  ```
+  Expect `HTTP 200` with `{"status":"ok"}`.
+
