@@ -40,9 +40,9 @@
     "zod": "^4.6.7"
   },
   "overrides": {
-  "deepmerge-ts": "8.0.2",
-  "effect": "3.22.6"
-},
+    "deepmerge-ts": "8.0.2",
+    "effect": "3.22.6"
+  },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
     "@types/bcryptjs": "^2.4.6",
@@ -64,9 +64,5 @@
     "typescript": "^7.0.2",
     "vite": "^8.3.0",
     "vitest": "^5.1.2"
-  },
-  "overrides": {
-    "deepmerge-ts": "8.0.2",
-    "effect": "3.22.6"
   }
 }
