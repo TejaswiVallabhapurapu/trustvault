@@ -39,6 +39,10 @@
     "tsx": "^4.21.0",
     "zod": "^4.6.7"
   },
+  "overrides": {
+  "deepmerge-ts": "8.0.2",
+  "effect": "3.22.6"
+},
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
     "@types/bcryptjs": "^2.4.6",
