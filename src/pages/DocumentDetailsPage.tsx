@@ -97,7 +97,7 @@ export function DocumentDetailsPage() {
                 to={`/documents/${doc.id}/permissions`}
                 className="tv-btn-secondary px-3.5 py-2 text-xs"
               >
-                <Share2 className="h-3.5 w-3.5 text-[#A78BFA]" aria-hidden="true" />
+                <Share2 className="h-3.5 w-3.5 text-[#34D399]" aria-hidden="true" />
                 <span>Manage Permissions</span>
               </Link>
             )}
@@ -128,7 +128,7 @@ export function DocumentDetailsPage() {
                     {doc.originalName}
                   </h1>
                   <p className="mt-1.5 text-xs text-tv-muted">
-                    <span className="font-mono text-[#60A5FA]">{doc.mimeType}</span>
+                    <span className="font-mono text-[#6EE7B7]">{doc.mimeType}</span>
                     <span className="mx-2 text-[#475569]" aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums text-[#CBD5E1]">
                       {formatBytes(doc.sizeBytes)}
@@ -164,12 +164,12 @@ export function DocumentDetailsPage() {
                 </div>
                 <div>
                   <dt className="text-tv-muted">Your Access Role</dt>
-                  <dd className="mt-1 font-mono font-medium text-[#A78BFA]">{doc.accessRole}</dd>
+                  <dd className="mt-1 font-mono font-medium text-[#34D399]">{doc.accessRole}</dd>
                 </div>
                 <div>
                   <dt className="text-tv-muted">SHA-256 Checksum</dt>
                   <dd
-                    className="mt-1 font-mono text-[#60A5FA]"
+                    className="mt-1 font-mono text-[#6EE7B7]"
                     title={doc.sha256Checksum}
                   >
                     {truncateHash(doc.sha256Checksum, 14, 10)}
@@ -204,7 +204,7 @@ export function DocumentDetailsPage() {
                   </div>
                   <Link
                     to={`/documents/${doc.id}/permissions`}
-                    className="text-xs font-medium text-[#A78BFA] underline underline-offset-4 transition-colors hover:text-[#C4B5FD] whitespace-nowrap"
+                    className="text-xs font-medium text-[#34D399] underline underline-offset-4 transition-colors hover:text-[#6EE7B7] whitespace-nowrap"
                   >
                     Share or Manage
                   </Link>
@@ -229,7 +229,7 @@ export function DocumentDetailsPage() {
                           <span
                             className={`font-mono font-medium ${
                               perm.permission === 'DOWNLOAD'
-                                ? 'text-[#22C55E]'
+                                ? 'text-[#34D399]'
                                 : 'text-[#F59E0B]'
                             }`}
                           >

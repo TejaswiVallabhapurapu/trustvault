@@ -8,15 +8,15 @@ interface AlertBannerProps {
 
 export function AlertBanner({ variant, message, onDismiss }: AlertBannerProps) {
   const styles = {
-    error: 'bg-[#EF4444]/12 border-[#EF4444]/35 text-[#FECACA]',
-    success: 'bg-[#22C55E]/12 border-[#22C55E]/35 text-[#BBF7D0]',
-    info: 'bg-[#3B82F6]/12 border-[#3B82F6]/35 text-[#BFDBFE]',
+    error: 'bg-[#190A0D]/90 border-[#EF4444]/40 text-[#FECACA] backdrop-blur-md',
+    success: 'bg-[#071813]/90 border-[#34D399]/38 text-[#D1FAE5] backdrop-blur-md',
+    info: 'bg-[#091414]/90 border-[#34D399]/30 text-[#D1FAE5] backdrop-blur-md',
   }[variant];
 
   const iconColor = {
-    error: 'text-[#EF4444]',
-    success: 'text-[#22C55E]',
-    info: 'text-[#3B82F6]',
+    error: 'text-[#F87171]',
+    success: 'text-[#34D399]',
+    info: 'text-[#6EE7B7]',
   }[variant];
 
   const Icon =
@@ -36,7 +36,7 @@ export function AlertBanner({ variant, message, onDismiss }: AlertBannerProps) {
           type="button"
           onClick={onDismiss}
           aria-label="Dismiss message"
-          className="rounded p-1 opacity-75 transition-opacity hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B5CF6]"
+          className="rounded p-1 opacity-75 transition-opacity duration-150 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#34D399]"
         >
           <X className="h-4 w-4" />
         </button>

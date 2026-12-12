@@ -273,8 +273,24 @@ export const PortalFieldScene = memo(function PortalFieldScene({
       scene.add(mesh);
 
       const targetMouse = new THREE.Vector2(0.5, 0.5);
+      const motionQuery =
+        typeof window.matchMedia === 'function'
+          ? window.matchMedia('(prefers-reduced-motion: reduce)')
+          : null;
+      let prefersReducedMotion = motionQuery?.matches ?? false;
+      let isPageHidden = document.visibilityState === 'hidden';
+
+      const renderFrame = () => {
+        if (disposed || !renderer || !scene || !material) {
+          return;
+        }
+        renderer.render(scene, camera);
+      };
 
       const handleMouseMove = (event: MouseEvent) => {
+        if (prefersReducedMotion || isPageHidden) {
+          return;
+        }
         const width = window.innerWidth || 1;
         const height = window.innerHeight || 1;
         targetMouse.x = event.clientX / width;
@@ -289,6 +305,9 @@ export const PortalFieldScene = memo(function PortalFieldScene({
         renderer.setPixelRatio(getPixelRatio());
         renderer.setSize(width, height);
         material.uniforms.u_resolution.value.set(width, height);
+        if (prefersReducedMotion) {
+          renderFrame();
+        }
       };
 
       const handleContextLost = (event: Event) => {
@@ -297,20 +316,11 @@ export const PortalFieldScene = memo(function PortalFieldScene({
         window.clearTimeout(timeoutId);
       };
 
-      document.addEventListener('mousemove', handleMouseMove, { passive: true });
-      window.addEventListener('resize', handleResize);
-      canvas.addEventListener('webglcontextlost', handleContextLost);
-
-      if (typeof ResizeObserver !== 'undefined') {
-        resizeObserver = new ResizeObserver(handleResize);
-        resizeObserver.observe(container);
-      }
-
       let lastTime = performance.now();
       let virtualElapsed = 0;
 
       const scheduleNextFrame = (cb: () => void) => {
-        if (disposed) {
+        if (disposed || prefersReducedMotion || isPageHidden) {
           return;
         }
         if (isSoftwareGl && renderer) {
@@ -323,7 +333,7 @@ export const PortalFieldScene = memo(function PortalFieldScene({
             const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
             gl.flush();
             const poll = () => {
-              if (disposed) {
+              if (disposed || prefersReducedMotion || isPageHidden) {
                 if (sync) {
                   gl.deleteSync(sync);
                 }
@@ -352,25 +362,70 @@ export const PortalFieldScene = memo(function PortalFieldScene({
         if (disposed || !renderer || !scene || !material) {
           return;
         }
+        if (prefersReducedMotion || isPageHidden) {
+          return;
+        }
         const now = performance.now();
         const delta = Math.max(0, (now - lastTime) / 1000);
         lastTime = now;
         virtualElapsed += delta * (speedRef.current || 1);
         material.uniforms.u_time.value = virtualElapsed;
         material.uniforms.u_mouse.value.lerp(targetMouse, 0.03);
-        renderer.render(scene, camera);
+        renderFrame();
         scheduleNextFrame(animate);
       };
 
-      animate();
+      const stopLoop = () => {
+        window.cancelAnimationFrame(frameId);
+        window.clearTimeout(timeoutId);
+      };
+
+      const handleMotionChange = (event: MediaQueryListEvent) => {
+        prefersReducedMotion = event.matches;
+        stopLoop();
+        if (prefersReducedMotion) {
+          renderFrame();
+        } else if (!isPageHidden) {
+          lastTime = performance.now();
+          animate();
+        }
+      };
+
+      const handleVisibilityChange = () => {
+        isPageHidden = document.visibilityState === 'hidden';
+        if (isPageHidden) {
+          stopLoop();
+        } else if (!prefersReducedMotion) {
+          lastTime = performance.now();
+          animate();
+        }
+      };
+
+      document.addEventListener('mousemove', handleMouseMove, { passive: true });
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      window.addEventListener('resize', handleResize);
+      canvas.addEventListener('webglcontextlost', handleContextLost);
+      motionQuery?.addEventListener('change', handleMotionChange);
+
+      if (typeof ResizeObserver !== 'undefined') {
+        resizeObserver = new ResizeObserver(handleResize);
+        resizeObserver.observe(container);
+      }
+
+      if (prefersReducedMotion) {
+        renderFrame();
+      } else if (!isPageHidden) {
+        animate();
+      }
 
       return () => {
         disposed = true;
-        window.cancelAnimationFrame(frameId);
-        window.clearTimeout(timeoutId);
+        stopLoop();
         document.removeEventListener('mousemove', handleMouseMove);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
         window.removeEventListener('resize', handleResize);
         canvas.removeEventListener('webglcontextlost', handleContextLost);
+        motionQuery?.removeEventListener('change', handleMotionChange);
         resizeObserver?.disconnect();
         if (scene && mesh) {
           scene.remove(mesh);

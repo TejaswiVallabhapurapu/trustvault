@@ -109,15 +109,15 @@ export function UploadDocumentPage() {
             }}
             className={`flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed px-6 py-12 text-center transition-all duration-150 ${
               dragActive
-                ? 'border-[#8B5CF6] bg-[#8B5CF6]/10'
-                : 'border-tv-border bg-tv-bg-secondary/70 hover:border-[#8B5CF6]/60 hover:bg-tv-bg-secondary'
+                ? 'border-[#34D399] bg-[#10B981]/10'
+                : 'border-tv-border-input bg-tv-bg-secondary/80 hover:border-[#34D399]/60 hover:bg-[#0B1218]'
             }`}
           >
-            <FileUp className="h-8 w-8 text-[#8B5CF6]" aria-hidden="true" />
+            <FileUp className="h-8 w-8 text-[#34D399]" aria-hidden="true" />
             {selectedFile ? (
               <div className="mt-3">
                 <p className="text-sm font-semibold text-tv-text">{selectedFile.name}</p>
-                <p className="mt-1 font-mono text-xs text-[#60A5FA] tabular-nums">
+                <p className="mt-1 font-mono text-xs text-[#6EE7B7] tabular-nums">
                   {formatBytes(selectedFile.size)} · {selectedFile.type || 'Detected on server'}
                 </p>
                 <p className="mt-2 text-xs text-tv-muted underline underline-offset-4">
@@ -170,7 +170,7 @@ export function UploadDocumentPage() {
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-tv-bg-secondary">
                 <div
-                  className="h-full bg-gradient-to-r from-[#8B5CF6] to-[#3B82F6] transition-all duration-150"
+                  className="h-full bg-gradient-to-r from-[#10B981] to-[#6EE7B7] transition-all duration-150"
                   style={{ width: `${progress}%` }}
                 />
               </div>

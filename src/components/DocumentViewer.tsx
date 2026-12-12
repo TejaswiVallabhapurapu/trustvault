@@ -68,11 +68,11 @@ export function DocumentViewer({
 
   return (
     <section className="tv-card overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-tv-border bg-tv-bg-secondary/50 px-5 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-tv-border bg-tv-bg-secondary/80 px-5 py-3.5">
         <div className="flex items-center gap-2 text-sm font-medium text-tv-text">
-          <Eye className="h-4 w-4 text-[#8B5CF6]" aria-hidden="true" />
+          <Eye className="h-4 w-4 text-[#34D399]" aria-hidden="true" />
           <span>Authenticated Inline Viewer</span>
-          <span className="text-[#475569]" aria-hidden="true">·</span>
+          <span className="text-[#334155]" aria-hidden="true">·</span>
           <span className="text-xs font-normal text-tv-muted">
             {accessRole === 'VIEW'
               ? 'View-only access (server blocks downloads)'
@@ -83,9 +83,9 @@ export function DocumentViewer({
           type="button"
           onClick={() => setReloadCounter((n) => n + 1)}
           disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-md border border-tv-border bg-tv-elevated px-3 py-1.5 text-xs font-medium text-tv-text transition-colors hover:border-[#3B4C6B] hover:bg-[#253349] disabled:opacity-50 whitespace-nowrap shrink-0"
+          className="tv-btn-secondary px-3 py-1.5 text-xs"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`h-3.5 w-3.5 text-[#34D399] ${loading ? 'animate-spin' : ''}`} />
           Reload from server
         </button>
       </div>
@@ -100,13 +100,13 @@ export function DocumentViewer({
         {!loading && error && <AlertBanner variant="error" message={error} />}
 
         {!loading && !error && textContent !== null && (
-          <pre className="max-h-[540px] overflow-auto rounded-lg border border-tv-border bg-[#0B1020] p-4 font-mono text-xs leading-relaxed text-[#E2E8F0] whitespace-pre-wrap break-words">
+          <pre className="max-h-[540px] overflow-auto rounded-lg border border-tv-border bg-[#06070A] p-4 font-mono text-xs leading-relaxed text-[#E2E8F0] whitespace-pre-wrap break-words">
             {textContent}
           </pre>
         )}
 
         {!loading && !error && blobUrl && resolvedMime.startsWith('image/') && (
-          <div className="flex justify-center rounded-lg border border-tv-border bg-[#0B1020] p-4">
+          <div className="flex justify-center rounded-lg border border-tv-border bg-[#06070A] p-4">
             <img
               src={blobUrl}
               alt={`Preview of ${originalName}`}
@@ -120,13 +120,13 @@ export function DocumentViewer({
           <iframe
             title={`PDF preview of ${originalName}`}
             src={`${blobUrl}#toolbar=${accessRole === 'VIEW' ? '0' : '1'}`}
-            className="h-[560px] w-full rounded-lg border border-tv-border bg-[#0B1020]"
+            className="h-[560px] w-full rounded-lg border border-tv-border bg-[#06070A]"
           />
         )}
 
         {!loading && !error && textContent === null && !blobUrl && (
           <div className="flex flex-col items-center justify-center rounded-lg border border-tv-border bg-tv-bg-secondary px-6 py-12 text-center">
-            <FileText className="h-7 w-7 text-[#8B5CF6]" aria-hidden="true" />
+            <FileText className="h-7 w-7 text-[#34D399]" aria-hidden="true" />
             <p className="mt-3 text-sm font-medium text-tv-text">
               Inline browser preview is not available for {resolvedMime}
             </p>

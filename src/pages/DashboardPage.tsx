@@ -73,11 +73,11 @@ export function DashboardPage() {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Link
               to="/documents"
-              className="tv-card group relative overflow-hidden p-5 transition-all duration-150 hover:border-[#8B5CF6]/55 hover:bg-[#1B263B]"
+              className="tv-card tv-card-interactive group relative block overflow-hidden p-5"
             >
               <div className="flex items-center justify-between">
                 <p className="text-xs font-medium text-tv-muted">Uploaded Documents</p>
-                <FileText className="h-4 w-4 text-[#8B5CF6]" aria-hidden="true" />
+                <FileText className="h-4 w-4 text-[#34D399]" aria-hidden="true" />
               </div>
               <p className="mt-3 font-mono text-3xl font-semibold text-tv-text tabular-nums">
                 {loading ? '—' : stats?.totalUploaded ?? 0}
@@ -87,11 +87,11 @@ export function DashboardPage() {
 
             <Link
               to="/shared-by-me"
-              className="tv-card group relative overflow-hidden p-5 transition-all duration-150 hover:border-[#3B82F6]/55 hover:bg-[#1B263B]"
+              className="tv-card tv-card-interactive group relative block overflow-hidden p-5"
             >
               <div className="flex items-center justify-between">
                 <p className="text-xs font-medium text-tv-muted">Shared By Me</p>
-                <Send className="h-4 w-4 text-[#3B82F6]" aria-hidden="true" />
+                <Send className="h-4 w-4 text-[#6EE7B7]" aria-hidden="true" />
               </div>
               <p className="mt-3 font-mono text-3xl font-semibold text-tv-text tabular-nums">
                 {loading ? '—' : stats?.sharedByMe ?? 0}
@@ -101,11 +101,11 @@ export function DashboardPage() {
 
             <Link
               to="/shared-with-me"
-              className="tv-card group relative overflow-hidden p-5 transition-all duration-150 hover:border-[#8B5CF6]/55 hover:bg-[#1B263B]"
+              className="tv-card tv-card-interactive group relative block overflow-hidden p-5"
             >
               <div className="flex items-center justify-between">
                 <p className="text-xs font-medium text-tv-muted">Shared With Me</p>
-                <Inbox className="h-4 w-4 text-[#A78BFA]" aria-hidden="true" />
+                <Inbox className="h-4 w-4 text-[#34D399]" aria-hidden="true" />
               </div>
               <p className="mt-3 font-mono text-3xl font-semibold text-tv-text tabular-nums">
                 {loading ? '—' : stats?.sharedWithMe ?? 0}
@@ -115,11 +115,11 @@ export function DashboardPage() {
 
             <Link
               to="/settings"
-              className="tv-card group relative overflow-hidden p-5 transition-all duration-150 hover:border-[#3B82F6]/55 hover:bg-[#1B263B]"
+              className="tv-card tv-card-interactive group relative block overflow-hidden p-5"
             >
               <div className="flex items-center justify-between">
                 <p className="text-xs font-medium text-tv-muted">Active Sessions</p>
-                <KeyRound className="h-4 w-4 text-[#60A5FA]" aria-hidden="true" />
+                <KeyRound className="h-4 w-4 text-[#6EE7B7]" aria-hidden="true" />
               </div>
               <p className="mt-3 font-mono text-3xl font-semibold text-tv-text tabular-nums">
                 {loading ? '—' : stats?.activeSessions ?? 0}
@@ -142,7 +142,7 @@ export function DashboardPage() {
             </div>
             <Link
               to="/audit-logs"
-              className="inline-flex items-center gap-1 text-sm font-medium text-[#A78BFA] transition-colors hover:text-[#C4B5FD] whitespace-nowrap"
+              className="inline-flex items-center gap-1 text-sm font-medium text-[#34D399] transition-colors hover:text-[#6EE7B7] whitespace-nowrap"
             >
               <span>Full Audit Log</span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -211,7 +211,7 @@ export function DashboardPage() {
                             <span className="text-tv-muted">Account event</span>
                           )}
                         </td>
-                        <td className="px-5 py-3.5 font-mono text-xs text-[#60A5FA]">
+                        <td className="px-5 py-3.5 font-mono text-xs text-[#6EE7B7]">
                           {truncateHash(item.currentHash, 10, 6)}
                         </td>
                         <td className="px-5 py-3.5 text-right font-mono text-xs text-tv-muted tabular-nums whitespace-nowrap">

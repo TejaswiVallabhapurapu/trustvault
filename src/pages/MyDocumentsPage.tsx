@@ -166,7 +166,7 @@ export function MyDocumentsPage() {
                     <td className="px-5 py-3.5">
                       <Link
                         to={`/documents/${doc.id}`}
-                        className="font-medium text-tv-text transition-colors hover:text-[#A78BFA]"
+                        className="font-medium text-tv-text transition-colors hover:text-[#34D399]"
                       >
                         {doc.originalName}
                       </Link>
@@ -176,7 +176,7 @@ export function MyDocumentsPage() {
                         </p>
                       )}
                     </td>
-                    <td className="px-5 py-3.5 font-mono text-xs text-[#60A5FA]">
+                    <td className="px-5 py-3.5 font-mono text-xs text-[#6EE7B7]">
                       {doc.extension.replace('.', '').toUpperCase()}
                     </td>
                     <td className="px-5 py-3.5 text-right font-mono text-xs text-[#CBD5E1] tabular-nums whitespace-nowrap">
@@ -187,7 +187,7 @@ export function MyDocumentsPage() {
                     </td>
                     <td className="px-5 py-3.5 text-xs whitespace-nowrap">
                       {(doc.activeShareCount ?? 0) > 0 ? (
-                        <span className="font-medium text-[#22C55E]">
+                        <span className="font-medium text-[#34D399]">
                           Shared ({doc.activeShareCount}{' '}
                           {doc.activeShareCount === 1 ? 'recipient' : 'recipients'})
                         </span>
@@ -199,7 +199,7 @@ export function MyDocumentsPage() {
                       <div className="flex items-center justify-end gap-2">
                         <Link
                           to={`/documents/${doc.id}`}
-                          className="inline-flex items-center gap-1 rounded-md border border-tv-border bg-tv-elevated px-2.5 py-1.5 text-xs font-medium text-tv-text transition-colors hover:border-[#3B4C6B] hover:bg-[#253349] whitespace-nowrap"
+                          className="tv-btn-table"
                         >
                           <Eye className="h-3.5 w-3.5 text-[#94A3B8]" aria-hidden="true" />
                           <span>View</span>
@@ -208,14 +208,14 @@ export function MyDocumentsPage() {
                           type="button"
                           disabled={downloadingId === doc.id}
                           onClick={() => handleDownload(doc)}
-                          className="inline-flex items-center gap-1 rounded-md border border-tv-border bg-tv-elevated px-2.5 py-1.5 text-xs font-medium text-tv-text transition-colors hover:border-[#3B4C6B] hover:bg-[#253349] disabled:opacity-50 whitespace-nowrap"
+                          className="tv-btn-table"
                         >
                           <Download className="h-3.5 w-3.5 text-[#94A3B8]" aria-hidden="true" />
                           <span>{downloadingId === doc.id ? 'Saving…' : 'Download'}</span>
                         </button>
                         <Link
                           to={`/documents/${doc.id}/permissions`}
-                          className="inline-flex items-center gap-1 rounded-md border border-[#8B5CF6]/40 bg-[#8B5CF6]/12 px-2.5 py-1.5 text-xs font-medium text-[#C4B5FD] transition-colors hover:border-[#8B5CF6]/70 hover:bg-[#8B5CF6]/20 hover:text-white whitespace-nowrap"
+                          className="tv-btn-table-emerald"
                         >
                           <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Share</span>
@@ -223,7 +223,7 @@ export function MyDocumentsPage() {
                         <button
                           type="button"
                           onClick={() => setDeleteTarget(doc)}
-                          className="inline-flex items-center gap-1 rounded-md border border-[#EF4444]/35 bg-[#EF4444]/10 px-2.5 py-1.5 text-xs font-medium text-[#FCA5A5] transition-colors hover:border-[#EF4444]/70 hover:bg-[#EF4444]/20 hover:text-white whitespace-nowrap"
+                          className="tv-btn-table-danger"
                         >
                           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Delete</span>

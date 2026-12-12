@@ -100,17 +100,17 @@ export function AuditLogsPage() {
         {verification && (
           <section
             aria-label="Hash chain verification result"
-            className={`rounded-xl border p-5 ${
+            className={
               verification.valid
-                ? 'border-[#22C55E]/35 bg-[#22C55E]/10'
-                : 'border-[#EF4444]/40 bg-[#EF4444]/12'
-            }`}
+                ? 'tv-card p-5'
+                : 'rounded-xl border border-[#EF4444]/45 bg-[#190A0D]/90 p-5 backdrop-blur-md'
+            }
           >
             <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
               <div className="flex items-start gap-3">
                 {verification.valid ? (
                   <ShieldCheck
-                    className="mt-0.5 h-5 w-5 shrink-0 text-[#22C55E]"
+                    className="mt-0.5 h-5 w-5 shrink-0 text-[#34D399]"
                     aria-hidden="true"
                   />
                 ) : (
@@ -122,7 +122,7 @@ export function AuditLogsPage() {
                 <div>
                   <h2
                     className={`text-sm font-semibold ${
-                      verification.valid ? 'text-[#DCFCE7]' : 'text-[#FECACA]'
+                      verification.valid ? 'text-[#ECFDF5]' : 'text-[#FECACA]'
                     }`}
                   >
                     {verification.valid
@@ -131,7 +131,7 @@ export function AuditLogsPage() {
                   </h2>
                   <p
                     className={`mt-0.5 text-xs ${
-                      verification.valid ? 'text-[#86EFAC]' : 'text-[#FCA5A5]'
+                      verification.valid ? 'text-[#A7F3D0]' : 'text-[#FCA5A5]'
                     }`}
                   >
                     {verification.message}
@@ -158,8 +158,8 @@ export function AuditLogsPage() {
               onClick={() => setEventFilter(opt.value)}
               className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                 eventFilter === opt.value
-                  ? 'border-[#8B5CF6] bg-[#8B5CF6]/20 text-white'
-                  : 'border-tv-border bg-tv-card text-tv-muted hover:border-[#3B4C6B] hover:bg-tv-elevated hover:text-tv-text'
+                  ? 'border-[#34D399]/60 bg-[#10B981]/16 text-[#ECFDF5]'
+                  : 'border-tv-border-input bg-tv-bg-secondary text-tv-muted hover:border-[#34D399]/35 hover:bg-tv-elevated hover:text-tv-text'
               }`}
             >
               {opt.label}
@@ -229,17 +229,17 @@ export function AuditLogsPage() {
                           {formatEventLabel(entry.eventType)}
                         </div>
                         {isExpanded && (
-                          <div className="mt-3 space-y-1.5 rounded-lg border border-tv-border bg-[#0B1020] p-3 font-mono text-[11px] text-[#CBD5E1]">
+                          <div className="mt-3 space-y-1.5 rounded-lg border border-tv-border bg-[#06070A] p-3 font-mono text-[11px] text-[#CBD5E1]">
                             <div>
                               <span className="text-tv-muted">Event ID:</span> {entry.id}
                             </div>
                             <div className="break-all">
                               <span className="text-tv-muted">Prev Hash:</span>{' '}
-                              <span className="text-[#A78BFA]">{entry.previousHash}</span>
+                              <span className="text-[#34D399]">{entry.previousHash}</span>
                             </div>
                             <div className="break-all">
                               <span className="text-tv-muted">Curr Hash:</span>{' '}
-                              <span className="text-[#60A5FA]">{entry.currentHash}</span>
+                              <span className="text-[#6EE7B7]">{entry.currentHash}</span>
                             </div>
                             <div className="break-all">
                               <span className="text-tv-muted">Metadata:</span>{' '}
@@ -260,7 +260,7 @@ export function AuditLogsPage() {
                           <span className="text-[#64748B]">—</span>
                         )}
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs text-[#60A5FA]">
+                      <td className="px-4 py-3 font-mono text-xs text-[#6EE7B7]">
                         {truncateHash(entry.currentHash, 10, 6)}
                       </td>
                       <td className="px-4 py-3 text-right font-mono text-xs text-tv-muted tabular-nums whitespace-nowrap">

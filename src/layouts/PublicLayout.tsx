@@ -9,8 +9,8 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
 
   return (
-    <div className="min-h-screen bg-tv-bg text-tv-text flex flex-col">
-      <header className="sticky top-0 z-30 border-b border-tv-border/80 bg-[#0B1020]/80 backdrop-blur-xl">
+    <div className="relative z-[2] min-h-screen bg-transparent text-tv-text flex flex-col">
+      <header className="sticky top-0 z-30 border-b border-tv-border/80 bg-[#05070C]/74 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6 lg:gap-8">
           <Link
             to="/"
@@ -79,7 +79,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
 
       <main className="flex-1">{children}</main>
 
-      <footer className="border-t border-tv-border bg-tv-bg-secondary/90">
+      <footer className="border-t border-tv-border bg-[#05070C]/82 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-4 px-6 py-7 text-xs text-tv-muted sm:flex-row sm:items-center">
           <div className="flex items-center gap-2.5">
             <span className="font-display font-semibold text-tv-text">TrustVault</span>

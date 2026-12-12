@@ -338,14 +338,14 @@ export function ManagePermissionsPage() {
                       onClick={() => setPermissionLevel('VIEW')}
                       className={`rounded-lg border px-3 py-2.5 text-left transition-all duration-150 ${
                         permissionLevel === 'VIEW'
-                          ? 'border-[#8B5CF6] bg-[#8B5CF6]/18 text-white ring-1 ring-inset ring-[#8B5CF6]/40'
-                          : 'border-tv-border bg-tv-bg-secondary text-[#CBD5E1] hover:border-[#3B4C6B] hover:bg-tv-elevated'
+                          ? 'border-[#34D399]/65 bg-[#10B981]/14 text-[#ECFDF5] ring-1 ring-inset ring-[#34D399]/35'
+                          : 'border-tv-border-input bg-tv-bg-secondary text-[#CBD5E1] hover:border-[#34D399]/35 hover:bg-tv-elevated'
                       }`}
                     >
                       <div className="font-mono text-xs font-semibold">VIEW</div>
                       <div
                         className={`mt-0.5 text-xs ${
-                          permissionLevel === 'VIEW' ? 'text-[#C4B5FD]' : 'text-tv-muted'
+                          permissionLevel === 'VIEW' ? 'text-[#A7F3D0]' : 'text-tv-muted'
                         }`}
                       >
                         Inline view only
@@ -357,14 +357,14 @@ export function ManagePermissionsPage() {
                       onClick={() => setPermissionLevel('DOWNLOAD')}
                       className={`rounded-lg border px-3 py-2.5 text-left transition-all duration-150 ${
                         permissionLevel === 'DOWNLOAD'
-                          ? 'border-[#3B82F6] bg-[#3B82F6]/18 text-white ring-1 ring-inset ring-[#3B82F6]/40'
-                          : 'border-tv-border bg-tv-bg-secondary text-[#CBD5E1] hover:border-[#3B4C6B] hover:bg-tv-elevated'
+                          ? 'border-[#34D399]/65 bg-[#10B981]/14 text-[#ECFDF5] ring-1 ring-inset ring-[#34D399]/35'
+                          : 'border-tv-border-input bg-tv-bg-secondary text-[#CBD5E1] hover:border-[#34D399]/35 hover:bg-tv-elevated'
                       }`}
                     >
                       <div className="font-mono text-xs font-semibold">DOWNLOAD</div>
                       <div
                         className={`mt-0.5 text-xs ${
-                          permissionLevel === 'DOWNLOAD' ? 'text-[#93C5FD]' : 'text-tv-muted'
+                          permissionLevel === 'DOWNLOAD' ? 'text-[#A7F3D0]' : 'text-tv-muted'
                         }`}
                       >
                         View and download
@@ -431,7 +431,7 @@ export function ManagePermissionsPage() {
                               onChange={(e) =>
                                 handleUpdatePermission(perm, e.target.value as PermissionLevel)
                               }
-                              className="rounded-md border border-tv-border bg-tv-bg-secondary px-2.5 py-1.5 font-mono text-xs text-tv-text transition-colors focus:border-[#8B5CF6] focus:ring-2 focus:ring-[#8B5CF6]/30 focus:outline-none disabled:opacity-50"
+                              className="tv-select"
                             >
                               <option value="VIEW">VIEW</option>
                               <option value="DOWNLOAD">DOWNLOAD</option>
@@ -439,7 +439,7 @@ export function ManagePermissionsPage() {
                             <button
                               type="button"
                               onClick={() => setRevokeTarget(perm)}
-                              className="rounded-md border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-1.5 text-xs font-medium text-[#FCA5A5] transition-colors hover:border-[#EF4444]/75 hover:bg-[#EF4444]/20 hover:text-white whitespace-nowrap"
+                              className="tv-btn-table-danger px-3"
                             >
                               Revoke
                             </button>

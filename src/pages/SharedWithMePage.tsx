@@ -95,11 +95,11 @@ export function SharedWithMePage() {
                     <td className="px-5 py-3.5">
                       <Link
                         to={`/documents/${share.document.id}`}
-                        className="font-medium text-tv-text transition-colors hover:text-[#A78BFA]"
+                        className="font-medium text-tv-text transition-colors hover:text-[#34D399]"
                       >
                         {share.document.originalName}
                       </Link>
-                      <p className="mt-0.5 font-mono text-xs text-[#60A5FA]">
+                      <p className="mt-0.5 font-mono text-xs text-[#6EE7B7]">
                         {share.document.extension.replace('.', '').toUpperCase()}
                       </p>
                     </td>
@@ -112,7 +112,7 @@ export function SharedWithMePage() {
                     </td>
                     <td className="px-5 py-3.5 font-mono text-xs whitespace-nowrap">
                       {share.permission === 'DOWNLOAD' ? (
-                        <span className="font-medium text-[#22C55E]">VIEW + DOWNLOAD</span>
+                        <span className="font-medium text-[#34D399]">VIEW + DOWNLOAD</span>
                       ) : (
                         <span className="font-medium text-[#F59E0B]">VIEW ONLY</span>
                       )}
@@ -124,7 +124,7 @@ export function SharedWithMePage() {
                       <div className="flex items-center justify-end gap-2">
                         <Link
                           to={`/documents/${share.document.id}`}
-                          className="inline-flex items-center gap-1 rounded-md border border-tv-border bg-tv-elevated px-2.5 py-1.5 text-xs font-medium text-tv-text transition-colors hover:border-[#3B4C6B] hover:bg-[#253349] whitespace-nowrap"
+                          className="tv-btn-table"
                         >
                           <Eye className="h-3.5 w-3.5 text-tv-muted" aria-hidden="true" />
                           <span>View</span>
@@ -134,7 +134,7 @@ export function SharedWithMePage() {
                             type="button"
                             disabled={downloadingId === share.document.id}
                             onClick={() => handleDownload(share)}
-                            className="inline-flex items-center gap-1 rounded-md border border-[#3B82F6]/40 bg-[#3B82F6]/12 px-2.5 py-1.5 text-xs font-medium text-[#93C5FD] transition-colors hover:border-[#3B82F6]/70 hover:bg-[#3B82F6]/20 hover:text-white disabled:opacity-50 whitespace-nowrap"
+                            className="tv-btn-table-emerald"
                           >
                             <Download className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>

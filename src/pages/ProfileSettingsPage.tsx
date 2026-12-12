@@ -128,7 +128,7 @@ export function ProfileSettingsPage() {
             </div>
             <div>
               <dt className="text-xs text-tv-muted">Session Storage</dt>
-              <dd className="mt-1 font-mono text-xs text-[#A78BFA]">
+              <dd className="mt-1 font-mono text-xs text-[#34D399]">
                 HttpOnly Cookie + Server-side SHA-256 Hash
               </dd>
             </div>

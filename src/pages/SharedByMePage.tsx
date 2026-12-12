@@ -116,7 +116,7 @@ export function SharedByMePage() {
                 onClick={() => setFilter(status)}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                   filter === status
-                    ? 'bg-[#8B5CF6] text-white shadow-xs'
+                    ? 'bg-[#10B981] font-semibold text-[#04140F] shadow-xs'
                     : 'text-tv-muted hover:text-tv-text'
                 }`}
               >
@@ -175,7 +175,7 @@ export function SharedByMePage() {
                     <td className="px-5 py-3.5">
                       <Link
                         to={`/documents/${item.document.id}`}
-                        className="font-medium text-tv-text transition-colors hover:text-[#A78BFA]"
+                        className="font-medium text-tv-text transition-colors hover:text-[#34D399]"
                       >
                         {item.document.originalName}
                       </Link>
@@ -186,7 +186,7 @@ export function SharedByMePage() {
                     </td>
                     <td className="px-5 py-3.5 font-mono text-xs whitespace-nowrap">
                       {item.status === 'ACTIVE' ? (
-                        <span className="font-medium text-[#22C55E]">ACTIVE</span>
+                        <span className="font-medium text-[#34D399]">ACTIVE</span>
                       ) : (
                         <span className="font-medium text-[#EF4444]">REVOKED</span>
                       )}
@@ -200,7 +200,7 @@ export function SharedByMePage() {
                           onChange={(e) =>
                             handlePermissionChange(item, e.target.value as PermissionLevel)
                           }
-                          className="rounded-md border border-tv-border bg-tv-bg-secondary px-2.5 py-1.5 font-mono text-xs text-tv-text transition-colors focus:border-[#8B5CF6] focus:ring-2 focus:ring-[#8B5CF6]/30 focus:outline-none disabled:opacity-50"
+                          className="tv-select"
                         >
                           <option value="VIEW">VIEW</option>
                           <option value="DOWNLOAD">DOWNLOAD</option>
@@ -219,14 +219,14 @@ export function SharedByMePage() {
                         <button
                           type="button"
                           onClick={() => setRevokeTarget(item)}
-                          className="rounded-md border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-1.5 text-xs font-medium text-[#FCA5A5] transition-colors hover:border-[#EF4444]/75 hover:bg-[#EF4444]/20 hover:text-white whitespace-nowrap"
+                          className="tv-btn-table-danger px-3"
                         >
                           Revoke Access
                         </button>
                       ) : (
                         <Link
                           to={`/documents/${item.document.id}/permissions`}
-                          className="text-xs font-medium text-[#A78BFA] underline underline-offset-4 transition-colors hover:text-[#C4B5FD] whitespace-nowrap"
+                          className="text-xs font-medium text-[#34D399] underline underline-offset-4 transition-colors hover:text-[#6EE7B7] whitespace-nowrap"
                         >
                           Re-share
                         </Link>
