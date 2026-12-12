@@ -69,7 +69,7 @@ This document defines the security assumptions, protected assets, attacker profi
 ### 4.6 Audit Log Integrity Threats (G5)
 - **Application-Level Mutation**: `AuditLog` has no `update` or `delete` methods in application services, and `POST`/`PUT`/`PATCH`/`DELETE` requests to `/api/audit-logs*` return `405 Method Not Allowed`. Document deletion does not cascade-delete audit entries.
 - **Row Tampering or Deletion**: Each audit entry has a strictly monotonic `sequence` number and `currentHash = SHA-256(canonicalJson({ id, sequence, actorId, eventType, documentId, recipientId, metadata, createdAt, previousHash }))`. `verifyAuditChain()` recomputes the entire chain from `GENESIS` and detects modified payloads, broken hash links, or sequence gaps.
-- **Duplicate Events on Retries**: Clients pass `Idempotency-Key` headers; the backend records `IdempotencyRecord` and unique `AuditLog.idempotencyKey` inside the same serialized transaction so retried requests replay the original response without duplicating state or audit entries.
+- **Duplicate Events on Retries**: For operations eligible for idempotency, clients pass `Idempotency-Key` headers; the backend records `IdempotencyRecord` and unique `AuditLog.idempotencyKey` inside the same serialized transaction so retried requests replay the original response without duplicating state or audit entries. Security-critical events, including `DOCUMENT_VIEW`, `DOCUMENT_DOWNLOAD`, and `UNAUTHORIZED_ACCESS`, are excluded from client-controlled deduplication through `NON_DEDUPLICABLE_AUDIT_EVENTS`.
 
 ---
 
